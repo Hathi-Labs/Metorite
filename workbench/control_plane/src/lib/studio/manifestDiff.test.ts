@@ -69,7 +69,7 @@ describe("what other apps read (BRAIN-9d)", () => {
     expect(said.filter((l) => l.startsWith("lets other apps read"))).toHaveLength(14);
     expect(said.slice(14)).toEqual(["and 14 more changes"]);
   });
-  it.each(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add", "send-add", "object-writer", "object-final", "object-not-final"] as const)("never cuts a %s line, which can open data", (kind) => {
+  it.each(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add", "send-add", "object-writer", "object-final", "object-not-final", "write-add", "write-remove", "write-rows", "write-close"] as const)("never cuts a %s line, which can open data", (kind) => {
     const plain = (n: number): Change[] => Array.from({ length: n }, (_, i) => ({ kind: "view-add", name: `v${i}` }));
     const opens: Change = { kind, name: "Pay", in: "Pay", from: "restricted", to: "personal", fields: ["IBAN"] };
     const changes = [...plain(12), opens, ...plain(3)];
@@ -151,18 +151,18 @@ describe("what a publish opens (SHARE-2c-2)", () => {
   const open = (level: string | undefined) => { const m = pay(level); return { ...m, objects: m.objects.map(({ access, ...o }) => (void access, o)) }; };
   const hidden = () => { const m = pay("personal", ["iban"]); return { ...m, objects: m.objects.map((o) => ({ ...o, access: o.access.map((g) => ({ ...g, hide: ["iban"] })) })) }; };
   it("names a record type that turns open, and a hide that goes", () => {
-    expect(lines(pay("personal"), open("personal"))).toEqual([EACH, SEES]);
+    expect(lines(pay("personal"), open("personal"))).toEqual([EACH, "lets every member who reaches the app write to «Pay»", SEES]);
     expect(diffLines(diffManifests(null, open("personal")), 1, true)[0]).toBe(EACH);
     expect(lines(hidden(), pay("personal", ["iban"]))).toEqual([LETS, SEES]);
     expect(lines(pay("personal"), hidden())).toEqual([SEES]);
     // Round 2 of SHARE-2c-2c: the record type closes, so the dialog also says who loses the records.
     // Task 6886: the AI chat of an open record type gave no sensitive value, and the chat of the role now does.
     const CHATS = "lets the role «hr» read the sensitive field «Bank account» in «Pay» in the AI chat too";
-    expect(lines(open("personal"), pay("personal", ["iban"]))).toEqual([CHATS, `closes «Pay»: ${NO_ROLE_LOSES}`, SEES]);
+    expect(lines(open("personal"), pay("personal", ["iban"]))).toEqual([CHATS, `closes «Pay»: ${NO_ROLE_LOSES}`, "stops each role from writing to «Pay»", SEES]);
   });
   it("names no reveal of a normal field, and a change of access with no level gets one line", () => {
     expect(lines(pay(undefined), pay(undefined, ["iban"]))).toEqual([SEES]);
-    expect(lines(pay(undefined), open(undefined))).toEqual([SEES]);
+    expect(lines(pay(undefined), open(undefined))).toEqual(["lets every member who reaches the app write to «Pay»", SEES]);
   });
   it("gives a roll-up the level of the relation, the field and the condition that it reads", () => {
     const slip = (key: string) => ({ name: "slip", fields: ["run", "net", "kind"].map((k) => ({ key: k, ...(k === key ? { sensitivity: "personal" } : {}) })) });
@@ -326,7 +326,31 @@ describe("who writes the records, and the other settings of a record type", () =
   });
   it("says when a saved record becomes final, and when that ends", () => {
     expect(lines(pay({}), pay({ append_only: true }, OTHER))).toEqual(["makes each saved record of «Pay» final: nobody can change or delete it", RENAME]);
-    expect(lines(pay({ append_only: true }), pay({}, OTHER))).toEqual(["lets people change and delete the saved records of «Pay»", RENAME]);
+    expect(lines(pay({ append_only: true }), pay({}, OTHER))).toEqual(["stops keeping the saved records of «Pay» final", RENAME]);
+  });
+  it("says it for a new record type and for a first version too", () => {
+    const doc = pay({ writer: "pay.post", append_only: true });
+    const TWO = ["changes who can write to «Pay»: only the module «pay.post» from now on", "makes each saved record of «Pay» final: nobody can change or delete it"];
+    expect(lines({ ...doc, objects: doc.objects.slice(1) }, doc)).toEqual([...TWO, "adds the record type «Pay»"]);
+    expect(diffLines(diffManifests(null, doc), 2, true).slice(0, 2)).toEqual(TWO);
+  });
+  // Review of task 6867, finding 1. Mutations: no `diffWriteGrants`, `seers` keeps the write right, or no `write-rows`.
+  it("says who gets and who loses the write right in the access of a record type", () => {
+    const may = (...grants: [string, unknown, boolean][]) => pay({ access: grants.map(([role, read, write]) => ({ role, read, ...(write ? { write: "all" } : {}) })) });
+    const mine = { where: "by = $me" };
+    expect(lines(may(["clerk", "all", false]), may(["clerk", "all", true]))).toEqual(["lets the role «clerk» write to «Pay»"]);
+    expect(lines(may(["clerk", "all", true]), may(["clerk", "all", false]))).toEqual(["stops the role «clerk» from writing to «Pay»"]);
+    expect(lines(may(["clerk", mine, true]), may(["clerk", "all", true]))).toEqual(["changes which records of «Pay» the role «clerk» can write to", "changes who can see «Pay»"]);
+    expect(lines(may(["clerk", "all", true]), pay({}))).toContain("lets every member who reaches the app write to «Pay»");
+    expect(lines(pay({}), may(["clerk", "all", true]))).toContain("lets only the role «clerk» write to «Pay»");
+    expect(lines(pay({}), may(["clerk", "all", true], ["boss", "all", true]))).toContain("lets only the roles «clerk», «boss» write to «Pay»");
+    expect(lines(may(["clerk", "all", true]), may(["clerk", "all", true]))).toEqual([]);
+  });
+  it("says something for a broken value, and never an empty name", () => {
+    for (const broken of [{ writer: "" }, { writer: {} }, { append_only: "yes" }, { notes_of: 7 }]) {
+      expect(lines(pay({}), pay(broken, OTHER))).toEqual([RENAME, "changes other settings of «Pay»"]);
+    }
+    expect(lines(pay({ writer: "x" }), pay({ writer: { a: 1 } }))[0]).toBe("changes who can write to «Pay»: no longer only the module «x»");
   });
   it("says whose comments a record type holds", () => {
     expect(lines(pay({}), pay({ notes_of: "claims" }, OTHER))).toEqual([RENAME, "makes «Pay» hold the comments of «Claims»"]);
@@ -334,13 +358,15 @@ describe("who writes the records, and the other settings of a record type", () =
     expect(lines(pay({ notes_of: "claims" }), pay({}))).toEqual(["stops «Pay» from holding the comments of «Claims»"]);
   });
   it("gives no line for a default that a version writes out", () => {
-    const full = { writer: null, append_only: false, notes_of: null, record: null, samples: [], search: null };
+    const full = { writer: null, append_only: false, notes_of: null, record: null, samples: [], search: null, rules: [], access: null };
     expect(lines(pay({}), pay(full, OTHER))).toEqual([RENAME]);
     expect(lines(pay(full), pay({}, OTHER))).toEqual([RENAME]);
   });
   it("names both the label and the key when two record types share the label", () => {
     const two = (writer?: string) => ({ ...base(), objects: [{ name: "pay", label: "Pay", fields: [], writer }, { name: "pay2", label: "Pay", fields: [] }] });
     expect(lines(two("x"), two())[0]).toBe("changes who can write to «Pay (pay)»: no longer only the module «x»");
+    const notes = (of?: string) => ({ ...base(), objects: [{ name: "n", label: "N", fields: [], notes_of: of }, ...two().objects] });
+    expect(lines(notes(), notes("pay2"))).toEqual(["makes «N» hold the comments of «Pay (pay2)»"]);
   });
   it("says a change of the search once", () => {
     const find = (fields: string[] | null, listed = true) => pay(fields ? { search: { fields, semantic: true } } : {}, listed ? { shell: { search: ["pay"] } } : {});

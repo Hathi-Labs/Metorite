@@ -27,6 +27,7 @@ export type ChangeKind =
   | "export-add" | "export-remove" | "copy-add" | "copy-remove"
   | "send-add" | "send-remove"
   | "object-writer" | "object-final" | "object-not-final" | "object-notes" | "object-other"
+  | "write-add" | "write-remove" | "write-rows" | "write-close"
   | "part";
 
 export interface Change {
@@ -246,33 +247,64 @@ function diffExports(before: Record<string, unknown> | null, after: Record<strin
   return out;
 }
 
+/** The one module that writes the records, or "". A broken value is no module, and {@link otherKeys} says its change. */
+const moduleOf = (o?: Record<string, unknown>): string => cutName(str(o?.writer), 99);
+const isFinal = (o?: Record<string, unknown>): boolean => o?.append_only === true;
+
+/** What each role can write, as the text of its `read`, because a role writes only what it reads. Null: each member writes. */
+function writersOf(o: Record<string, unknown>): Map<string, string> | null {
+  if (!Array.isArray(o.access)) return null;
+  return new Map(list(o.access).filter((g) => g.write === "all" && str(g.role)).map((g) => [str(g.role), stableJson(g.read ?? null)]));
+}
+
+/** The lines of the write right in `access` (C8a) of a record type that both versions hold. */
+function diffWriteGrants(name: string, b: Record<string, unknown>, a: Record<string, unknown>): Change[] {
+  const was = writersOf(b);
+  const now = writersOf(a);
+  if (!now) return was ? [{ kind: "write-add", name }] : [];
+  if (!was) return [{ kind: "write-close", name, fields: [...now.keys()].map(cleanName) }];
+  const out: Change[] = [];
+  for (const [role, rows] of now) {
+    if (!was.has(role)) out.push({ kind: "write-add", name, to: cleanName(role) });
+    else if (was.get(role) !== rows) out.push({ kind: "write-rows", name, to: cleanName(role) });
+  }
+  for (const role of was.keys()) if (!now.has(role)) out.push({ kind: "write-remove", name, to: cleanName(role) });
+  return out;
+}
+
+/** `access` with no write right, for the line about who can see. {@link diffWriteGrants} says the write right. */
+const seers = (access: unknown): unknown =>
+  Array.isArray(access) ? access.map((g: unknown) => (isObject(g) && (g.write === "all" || g.write === null) ? { ...g, write: undefined } : g)) : access;
+
 /**
- * Task 6867. Who can write the records of a record type that both versions hold: `writer` and `append_only` (OPM-1a).
- * The lines stand with the ones of `diffOpened`, before the rest, and no cut hides one (`OPENS`). The twin on a restore is
- * `_rev_write_lines` of `studio_tools.py`.
+ * Task 6867. Who can write the records of each record type: `writer` and `append_only` (OPM-1a), and the write right of
+ * `access`. A new record type says the first two also, because a publish cannot turn `append_only` off again. The lines stand
+ * with the ones of `diffOpened`, before the rest, and no cut of the publish box hides one (`OPENS`). The twin on a restore
+ * is `_rev_write_lines` of `studio_tools.py`.
  */
 function diffWrites(before: unknown, after: unknown): Change[] {
   const objects = list(after);
   const was = byKey(list(before), "name");
   return [...byKey(objects, "name")].flatMap(([key, a]) => {
     const b = was.get(key);
-    if (!b) return [];
+    if (b && same(b, a)) return [];
     const name = told(objects, a, "name");
     const out: Change[] = [];
-    if (!same(b.writer, a.writer)) out.push({ kind: "object-writer", name, from: cutName(b.writer, 99), to: cutName(a.writer, 99) });
-    if ((b.append_only === true) !== (a.append_only === true)) out.push({ kind: a.append_only === true ? "object-final" : "object-not-final", name });
-    return out;
+    if (moduleOf(b) !== moduleOf(a)) out.push({ kind: "object-writer", name, from: moduleOf(b), to: moduleOf(a) });
+    if (isFinal(b) !== isFinal(a)) out.push({ kind: isFinal(a) ? "object-final" : "object-not-final", name });
+    return b ? [...out, ...diffWriteGrants(name, b, a)] : out;
   });
 }
 
-/** The keys of a record type with lines of their own. Each other key gives "object-other", a new one too. */
-const OBJECT_KEYS: ReadonlySet<string> = new Set(["name", "label", "fields", "rules", "access", "writer", "append_only", "notes_of"]);
-
-/** True when a key with no line of its own changed. An empty list and a key that is not there are the same. */
+/** True when a key with no line of its own changed, or when its value is broken, so no line says it. */
 function otherKeys(b: Record<string, unknown>, a: Record<string, unknown>, searchSaid: boolean): boolean {
-  const value = (v: unknown) => (Array.isArray(v) && v.length === 0 ? null : v);
-  return [...new Set([...Object.keys(b), ...Object.keys(a)])]
-    .some((k) => !OBJECT_KEYS.has(k) && !(k === "search" && searchSaid) && !same(value(b[k]), value(a[k])));
+  /** An empty list, a false and a key that is not there are the same. */
+  const value = (v: unknown) => (v === false || (Array.isArray(v) && v.length === 0) ? null : v);
+  const said: Record<string, boolean> = {
+    name: true, label: true, fields: true, rules: true, access: true, search: searchSaid,
+    writer: moduleOf(b) !== moduleOf(a), append_only: isFinal(b) !== isFinal(a), notes_of: str(b.notes_of) !== str(a.notes_of),
+  };
+  return [...new Set([...Object.keys(b), ...Object.keys(a)])].some((k) => !(Object.hasOwn(said, k) && said[k]) && !same(value(b[k]), value(a[k])));
 }
 
 function diffObjects(out: Change[], before: unknown, after: unknown, searchSaid: (object: string) => boolean): void {
@@ -284,13 +316,13 @@ function diffObjects(out: Change[], before: unknown, after: unknown, searchSaid:
       if (str(b.label) !== str(a.label)) out.push({ kind: "object-label", name: cleanName(str(b.label) || str(b.name)), from: cleanName(str(b.label) || str(b.name)), to: cleanName(str(a.label) || str(a.name)) });
       diffFields(out, name, b.fields, a.fields);
       if (reordered(b.fields, a.fields, "key")) out.push({ kind: "order", name: `the fields of ${q(name)}` });
-      if (!same(b.rules, a.rules)) out.push({ kind: "object-rules", name });
-      if (!same(b.access, a.access)) out.push({ kind: "object-access", name });
-      if (!same(b.notes_of, a.notes_of)) {
-        const parent = (v: unknown, items: Record<string, unknown>[]) => (v ? shown(byKey(items, "name").get(str(v)) ?? { name: v }, "name") : "");
-        out.push({ kind: "object-notes", name, from: parent(b.notes_of, list(before)), to: parent(a.notes_of, list(after)) });
+      if (!same(b.rules ?? [], a.rules ?? [])) out.push({ kind: "object-rules", name });
+      if (!same(seers(b.access), seers(a.access))) out.push({ kind: "object-access", name });
+      if (str(b.notes_of) !== str(a.notes_of)) {
+        const parent = (v: unknown, items: Record<string, unknown>[]) => (str(v) ? told(items, byKey(items, "name").get(str(v)) ?? { name: v }, "name") : "");
+        out.push({ kind: "object-notes", name: told(list(after), a, "name"), from: parent(b.notes_of, list(before)), to: parent(a.notes_of, list(after)) });
       }
-      if (otherKeys(b, a, searchSaid(str(a.name)))) out.push({ kind: "object-other", name });
+      if (otherKeys(b, a, searchSaid(str(a.name)))) out.push({ kind: "object-other", name: told(list(after), a, "name") });
     },
   });
 }
@@ -373,7 +405,7 @@ export function diffManifests(before: unknown, after: unknown, levels?: Levels):
   out.push(...diffOpened(b?.objects, a.objects, levels));
   out.push(...diffExports(b, a));
   out.push(...diffSent(b, a));
-  if (b) out.push(...diffWrites(b.objects, a.objects));
+  out.push(...diffWrites(b?.objects, a.objects));
   if (!b) {
     for (const o of list(a.objects)) out.push({ kind: "object-add", name: shown(o, "name") });
     for (const v of list(a.views)) out.push({ kind: "view-add", name: viewShown(v) });
@@ -432,7 +464,12 @@ export function changeLine(c: Change, first = false): string {
     case "object-writer": return `changes who can write to ${n}: ${!c.from ? `only the module ${q(c.to ?? "")} from now on`
       : c.to ? `the module ${q(c.to)}, and no longer ${q(c.from)}` : `no longer only the module ${q(c.from)}`}`;
     case "object-final": return `makes each saved record of ${n} final: nobody can change or delete it`;
-    case "object-not-final": return `lets people change and delete the saved records of ${n}`;
+    case "object-not-final": return `stops keeping the saved records of ${n} final`;
+    case "write-add": return `lets ${c.to === undefined ? "every member who reaches the app" : `the role ${q(c.to)}`} write to ${n}`;
+    case "write-remove": return `stops the role ${q(c.to ?? "")} from writing to ${n}`;
+    case "write-rows": return `changes which records of ${n} the role ${q(c.to ?? "")} can write to`;
+    case "write-close": return (c.fields ?? []).length === 0 ? `stops each role from writing to ${n}`
+      : `lets only the role${c.fields?.length === 1 ? "" : "s"} ${(c.fields ?? []).map(q).join(", ")} write to ${n}`;
     case "object-notes": return !c.from ? `makes ${n} hold the comments of ${q(c.to ?? "")}`
       : c.to ? `makes ${n} hold the comments of ${q(c.to)}, and no longer of ${q(c.from)}` : `stops ${n} from holding the comments of ${q(c.from)}`;
     case "object-other": return `changes other settings of ${n}`;
@@ -474,7 +511,7 @@ export function changeLine(c: Change, first = false): string {
 }
 
 /** The changes that can let somebody read more, a vendor too, and each change of who writes. No cut hides one of them. Add each new kind that opens data. */
-const OPENS: ReadonlySet<ChangeKind> = new Set<ChangeKind>(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add", "send-add", "object-writer", "object-final", "object-not-final"]);
+const OPENS: ReadonlySet<ChangeKind> = new Set<ChangeKind>(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add", "send-add", "object-writer", "object-final", "object-not-final", "write-add", "write-remove", "write-rows", "write-close"]);
 
 /** The first `limit` changes, and after them only the ones of {@link OPENS}. */
 const shownOf = (changes: Change[], limit: number): Change[] => changes.filter((c, i) => i < limit || OPENS.has(c.kind));
