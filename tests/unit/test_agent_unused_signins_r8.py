@@ -156,10 +156,12 @@ def _refresh(w: Any, connection: str, ends_in: float, *, used: bool = False,
     with w.p.admin_engine.begin() as c:
         c.execute(text(
             "INSERT INTO agent_token (organization_id, connection_id, kind, token_hash,"
-            " expires_at, resource, scope, used_at, revoked_at) VALUES (CAST(:o AS uuid),"
-            " CAST(:c AS uuid), :k, :h, now() + make_interval(secs => :e), 'r', 's',"
+            " expires_at, resource, scope, client_id, code_challenge, redirect_uri, used_at,"
+            " revoked_at) VALUES (CAST(:o AS uuid), CAST(:c AS uuid), :k, :h,"
+            " now() + make_interval(secs => :e), 'r', 's', :code, :code, :code,"
             " CASE WHEN :used THEN now() END, CASE WHEN :revoked THEN now() END)"),
-            {"o": w.a, "c": connection, "k": kind, "h": uuid.uuid4().hex * 2,
+            {"o": w.a, "c": connection, "k": kind, "code": "x" if kind == "code" else None,
+             "h": uuid.uuid4().hex * 2,
              "e": ends_in * DAY, "used": used, "revoked": revoked})
 
 

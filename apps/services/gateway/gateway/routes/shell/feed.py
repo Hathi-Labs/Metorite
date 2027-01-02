@@ -2027,9 +2027,9 @@ def _attention_line(facts: dict[str, Any]) -> str:
     the member's own mailbox or calendar (``own``). A row of the org (LCJ-5)
     gives no feed signal today. Each line is fixed: it names no member and no
     computer."""
-    if facts.get("own") == "agents":  # EA-20b: own agent sign-ins that end soon
-        return needs.OWN_AGENTS_WHY
-    own = needs.OWN_RECONNECT_WHY.get(str(facts.get("own") or ""))
+    key = str(facts.get("own") or "")
+    # EA-20b adds the member's own agent sign-ins that end soon.
+    own = needs.OWN_RECONNECT_WHY.get(key) or needs.OWN_AGENTS_WHY.get(key)
     if own:
         return own
     return "A connection of your company needs an admin. Open it to connect it again."

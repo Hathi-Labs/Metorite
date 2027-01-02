@@ -671,9 +671,9 @@ UNUSED_NEVER_S = 7 * 24 * 3600
 UNUSED_IDLE_S = 30 * 24 * 3600
 #: The notice comes this long before the end.
 UNUSED_NOTICE_S = 3 * 24 * 3600
-#: A notice counts for this long. After a pause of the sweep, the member gets a
-#: new one before the end.
-UNUSED_NOTICE_VALID_S = 7 * 24 * 3600
+#: A notice counts for this long: the 72 hours, and one day for a late pass.
+#: After a longer pause of the sweep, the member gets a new one before the end.
+UNUSED_NOTICE_VALID_S = UNUSED_NOTICE_S + 24 * 3600
 
 
 def unused_signins_sql(live_run_sql: str, *, one: bool = False) -> str:
@@ -796,6 +796,18 @@ SELECT 1 FROM agent_connection
    FOR UPDATE SKIP LOCKED
 """
 
+#: A member signs in again on this connection now (a first-party client, §10.7).
+#: The code has no stamp on the connection until the exchange. A spent code
+#: counts too, because its exchange is a second transaction.
+_RECENT_CODE_SQL = """
+SELECT 1 FROM agent_token
+ WHERE connection_id = CAST(:connection_id AS UUID)
+   AND organization_id = CAST(:org AS UUID)
+   AND kind = 'code'
+   AND created_at > now() - interval '1 hour'
+ LIMIT 1
+"""
+
 _STAMP_UNUSED_SQL = """
 UPDATE agent_connection
    SET idle_notice_at = now()
@@ -821,6 +833,8 @@ async def settle_unused(
     async with _tenant_session(organization_id) as db:
         if (await db.execute(text(_LOCK_UNUSED_SQL), which)).first() is None:
             return None
+        if (await db.execute(text(_RECENT_CODE_SQL), which)).first() is not None:
+            return None
         step = _unused_step((await db.execute(
             text(unused_signins_sql(live_run_sql, one=True)),
             {**which, **UNUSED_BINDS})).first())
@@ -833,28 +847,39 @@ async def settle_unused(
 
 #: The sign-ins of one member with a notice that counts. A use stamps
 #: ``last_used_at``, and a run has no act long after the last stamp (an access
-#: token lives one hour). So this read needs no run.
+#: token lives one hour). So this read needs no run. ``limit_at`` must be near:
+#: a renewal that waited on the lock of the sweep stamps a time before the
+#: notice, and it is a use too. ``works`` says that the tool can still renew.
 _UNUSED_NOTICES_SQL = """
-SELECT c.client_name, c.idle_notice_at AS noticed_at,
+SELECT c.client_name, c.client_origin, c.idle_notice_at AS noticed_at,
        GREATEST(c.idle_notice_at + CAST(:notice_s AS INTEGER) * interval '1 second',
-                COALESCE(c.last_used_at + CAST(:idle_s AS INTEGER) * interval '1 second',
-                         c.created_at + CAST(:never_s AS INTEGER) * interval '1 second'))
-           AS ends_at
+                n.limit_at) AS ends_at,
+       EXISTS (SELECT 1 FROM agent_token t
+                WHERE t.connection_id = c.id
+                  AND t.organization_id = c.organization_id
+                  AND t.kind = 'refresh'
+                  AND t.used_at IS NULL
+                  AND t.revoked_at IS NULL
+                  AND t.expires_at > now()) AS works
   FROM agent_connection c
- WHERE c.organization_id = CAST(:org AS UUID)
+ CROSS JOIN LATERAL (
+    SELECT COALESCE(c.last_used_at + CAST(:idle_s AS INTEGER) * interval '1 second',
+                    c.created_at + CAST(:never_s AS INTEGER) * interval '1 second') AS limit_at
+  ) n
+ WHERE n.limit_at <= now() + CAST(:notice_s AS INTEGER) * interval '1 second'
+   AND c.organization_id = CAST(:org AS UUID)
    AND c.member_email = CAST(:member AS TEXT)
    AND c.credential = 'oauth'
    AND c.revoked_at IS NULL
    AND c.expires_at > now()
-   AND c.idle_notice_at > GREATEST(c.created_at, c.last_used_at)
    AND c.idle_notice_at > now() - CAST(:valid_s AS INTEGER) * interval '1 second'
  ORDER BY ends_at, c.id
 """
 
 
 async def unused_notices(organization_id: str, member_email: str) -> list[Any]:
-    """The member's own sign-ins that end soon (EA-20b): ``client_name``,
-    ``noticed_at`` and ``ends_at``, the first end first."""
+    """The member's own sign-ins that end soon (EA-20b), the first end first:
+    ``client_name``, ``client_origin``, ``noticed_at``, ``ends_at`` and ``works``."""
     from sqlalchemy import text
 
     member = member_email.strip().lower()

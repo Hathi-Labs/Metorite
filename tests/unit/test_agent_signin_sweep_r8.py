@@ -20,8 +20,8 @@ What it pins:
 * The bell shows one row, of the member's own sign-ins only.
 
 One condition has no test of its own. A notice must be newer than the last use.
-The 7 days of a notice give the same result: a use after a notice of this week
-is a use of this week, and that keeps the sign-in. It stays as a second guard,
+The 4 days of a notice give the same result: a use after a notice of these days
+is a use of these days, and that keeps the sign-in. It stays as a second guard,
 because the two numbers can change.
 
 Run::
@@ -55,7 +55,6 @@ from tests.unit.test_agent_unused_signins_r8 import (  # noqa: F401 — fixtures
     _DB_GATE,
     ALICE,
     BOB,
-    DAY,
     TOOL,
     _app,
     _refresh,
@@ -116,7 +115,7 @@ async def _pass(w: Any) -> tuple[int, int, int]:  # noqa: F811
 async def _bell(w: Any, email: str, org: str | None = None) -> tuple[list[dict], str]:  # noqa: F811
     org = org or w.a
     user = UserContext(email=email, role=UserRole.EMPLOYEE, organization_id=org,
-                       access=build_access(["feature:projects"], roles=["member"]))
+                       access=build_access([], roles=["member"]))
     token = bind_tenant(org)
     try:
         async with _app(w):
@@ -226,7 +225,19 @@ def test_the_migration_adds_one_nullable_column() -> None:
 
 
 def test_the_card_names_why() -> None:
-    assert feed._attention_line({"own": "agents"}) == needs.OWN_AGENTS_WHY
+    for own, why in needs.OWN_AGENTS_WHY.items():
+        assert feed._attention_line({"own": own}) == why
+
+
+@pytest.mark.parametrize(("origin", "name", "want"), [
+    ("https://claude.ai", "Claude Code", "claude.ai (Claude Code)"),
+    ("https://claude.ai/", "claude.ai", "claude.ai"),
+    ("https://claude.ai", "", "claude.ai"),
+    ("", "Claude", "Unknown agent (Claude)"),
+])
+def test_the_verified_host_comes_before_the_claimed_name(origin, name, want) -> None:
+    assert needs._agent_program(
+        SimpleNamespace(client_origin=origin, client_name=name)) == want
 
 
 # ── R8: the steps ───────────────────────────────────────────────────────────
@@ -261,13 +272,13 @@ class TestTheSteps:
 
     async def test_a_ripe_notice_ends_nothing_before_the_limit(self, on):
         one = _signin(on, used=29)
-        _noticed(on, one, 100)
+        _noticed(on, one, 80)
         assert await _pass(on) == (0, 0, 0)
         assert _row(on, one).revoked_at is None
 
     async def test_a_use_after_the_notice_cancels_it(self, on):
         one = _signin(on, used=40)
-        _noticed(on, one, 100)
+        _noticed(on, one, 80)
         _renew(on, one)
         assert await _pass(on) == (0, 0, 0)
         assert _row(on, one).revoked_at is None
@@ -278,39 +289,39 @@ class TestTheSteps:
         _noticed(on, one, 32 * 24)
         assert await _pass(on) == (1, 0, 0)
 
-    async def test_a_notice_of_eight_days_ago_does_not_count(self, on):
+    async def test_a_notice_of_five_days_ago_does_not_count(self, on):
         """The sweep was off. The member gets a new notice first."""
         one = _signin(on, used=60)
-        _noticed(on, one, 8 * 24)
+        _noticed(on, one, 5 * 24)
         assert await _pass(on) == (1, 0, 0)
         assert _row(on, one).revoked_at is None
 
     async def test_an_open_run_with_a_live_lease_keeps_it(self, on):
         one = _signin(on, used=60)
         _run(on, one, acted=60, active=0.01)
-        _noticed(on, one, 100)
+        _noticed(on, one, 80)
         assert await _pass(on) == (0, 0, 0)
         assert _row(on, one).revoked_at is None
 
     async def test_a_box_token_is_never_touched(self, on):
         box = _signin(on, used=60, credential="box")
-        _noticed(on, box, 100)
+        _noticed(on, box, 80)
         assert await _pass(on) == (0, 0, 0)
         assert _row(on, box).revoked_at is None
 
     async def test_an_organization_off_the_flag_or_off_access_stays(self, on, monkeypatch):
         other = _signin(on, used=60, org=on.b)
-        _noticed(on, other, 100)
+        _noticed(on, other, 80)
         assert await _pass(on) == (0, 0, 0)
         mine = _signin(on, used=60)
-        _noticed(on, mine, 100)
+        _noticed(on, mine, 80)
         monkeypatch.setattr(get_settings(), "agent_access_orgs", on.b)
         assert await _pass(on) == (0, 0, 0)
         assert _row(on, other).revoked_at is None and _row(on, mine).revoked_at is None
 
     async def test_a_sign_in_of_another_organization_is_out_of_reach(self, on):
         other = _signin(on, used=60, org=on.b)
-        _noticed(on, other, 100)
+        _noticed(on, other, 80)
         async with _app(on):
             assert await agent_tokens.settle_unused(on.a, other, LIVE_RUN) is None
         assert _row(on, other).revoked_at is None
@@ -318,7 +329,7 @@ class TestTheSteps:
     async def test_a_renewal_that_holds_the_lock_keeps_the_sign_in(self, on):
         """The pass does not wait, and it does not end the sign-in later."""
         one = _signin(on, used=60)
-        _noticed(on, one, 100)
+        _noticed(on, one, 80)
         async with _app(on):
             async with tenant_session(on.a) as db:
                 await db.execute(text(
@@ -333,12 +344,25 @@ class TestTheSteps:
     async def test_a_use_between_the_read_and_the_step_keeps_it(self, on):
         """The list of the pass is old. The step reads the whole rule again."""
         one = _signin(on, used=60)
-        _noticed(on, one, 100)
+        _noticed(on, one, 80)
         async with _app(on):
             assert await agent_tokens.unused_due(on.a, LIVE_RUN, limit=5) == [one]
             _renew(on, one)
             assert await agent_tokens.settle_unused(on.a, one, LIVE_RUN) is None
         assert _row(on, one).revoked_at is None
+
+    @pytest.mark.parametrize(("spent", "age_s", "ends"), [
+        (False, 30, False), (True, 30, False), (True, 7200, True)])
+    async def test_a_member_who_signs_in_now_keeps_it(self, on, spent, age_s, ends):
+        """A first-party client signs in again on its old connection. The code
+        stamps nothing until the exchange."""
+        one = _signin(on, used=60)
+        _noticed(on, one, 80)
+        _refresh(on, one, 1, used=spent, kind="code")
+        with on.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE agent_token SET created_at = now() - make_interval(secs => :s)"
+                           " WHERE connection_id = CAST(:c AS uuid)"), {"s": age_s, "c": one})
+        assert await _pass(on) == (0, int(ends), 0)
 
     async def test_two_sweeps_do_one_step(self, on):
         one = _signin(on, used=60)
@@ -346,7 +370,7 @@ class TestTheSteps:
             got = await asyncio.gather(*(
                 agent_tokens.settle_unused(on.a, one, LIVE_RUN) for _ in range(4)))
             assert sorted(g for g in got if g) == ["notice"]
-            _noticed(on, one, 100)
+            _noticed(on, one, 80)
             got = await asyncio.gather(*(
                 agent_tokens.settle_unused(on.a, one, LIVE_RUN) for _ in range(4)))
         assert sorted(g for g in got if g) == ["end"]
@@ -355,7 +379,7 @@ class TestTheSteps:
         """Another sign-in has a live run. It keeps itself and no other."""
         one, other = _signin(on, used=60), _signin(on, used=60)
         _run(on, other, acted=60, active=0.01)
-        _noticed(on, one, 100)
+        _noticed(on, one, 80)
         assert await _pass(on) == (0, 1, 0)
         assert _row(on, one).revoked_reason == "unused"
         assert _row(on, other).revoked_at is None
@@ -380,42 +404,76 @@ class TestTheSteps:
 @_DB_GATE
 class TestTheBell:
 
-    async def test_one_row_for_all_own_sign_ins(self, on):
-        first, second = _signin(on, used=60), _signin(on, made=5)
+    OLD = f"tool.example ({TOOL}): "
+
+    async def test_old_sign_ins_ask_for_nothing(self, on):
+        """The refresh token of each one ended, so to open the tool helps nothing."""
+        old = _signin(on, used=60)
+        _refresh(on, old, -5)
+        _refresh(on, old, 1, used=True)
+        _refresh(on, old, 1, revoked=True)
+        _refresh(on, old, 1, kind="access")
+        never = _signin(on, made=5)
         _signin(on, used=1)
         assert await _bell(on, ALICE) == ([], "ok"), "a row with no notice"
         assert await _pass(on) == (2, 0, 0)
         [row], source = await _bell(on, ALICE)
         assert source == "ok"
         assert row["id"] == "own_account:integrations:agent_signins"
-        assert row["title"] == "2 agent sign-ins end soon"
-        assert row["detail"] == f"{TOOL}: no use lately. The first one leaves your list in 3 days."
+        assert row["title"] == "2 old agent sign-ins leave your list"
+        assert row["detail"] == (self.OLD + "they can no longer sign in. The first one goes"
+                                 " in 3 days. You need to do nothing.")
         assert row["href"] == "/integrations?view=agents"
-        _renew(on, first)
+        _renew(on, never)
+        [row], _ = await _bell(on, ALICE)
+        assert row["title"] == "1 old agent sign-in leaves your list"
+        assert row["detail"] == (self.OLD + "it can no longer sign in. It goes in 3 days."
+                                 " You need to do nothing.")
+
+    async def test_a_sign_in_that_still_works_says_how_to_keep_it(self, on):
+        """It comes before the old ones, because only there can the member act."""
+        _signin(on, used=60)
+        one = _signin(on, used=28)
+        _refresh(on, one, 2)
+        assert await _pass(on) == (2, 0, 0)
         [row], _ = await _bell(on, ALICE)
         assert row["title"] == "1 agent sign-in ends soon"
-        assert row["detail"] == f"{TOOL}: no use lately. It leaves your list in 3 days."
-        _noticed(on, second, 8 * 24)
-        assert await _bell(on, ALICE) == ([], "ok"), "a notice counts for 7 days"
-        _noticed(on, second, 100)
-        assert len((await _bell(on, ALICE))[0]) == 1
-        _renew(on, second)
-        assert await _bell(on, ALICE) == ([], "ok")
+        assert row["detail"] == (self.OLD + "no use lately. To keep it, open the tool."
+                                 " It ends in 3 days.")
+        two = _signin(on, used=28.5)
+        _refresh(on, two, 1.5)
+        _noticed(on, two, 49)
+        [row], _ = await _bell(on, ALICE)
+        assert row["title"] == "2 agent sign-ins end soon"
+        assert row["detail"].endswith("To keep them, open the tool. The first one ends in 2 days.")
 
-    async def test_the_day_follows_the_limit_and_the_notice(self, on):
-        """Day 27 of 30: three days. A notice of two days ago: one day."""
-        one = _signin(on, used=28)
+    async def test_the_row_goes_with_a_use_and_with_an_old_notice(self, on):
+        one = _signin(on, used=60)
+        _noticed(on, one, 5 * 24)
+        assert await _bell(on, ALICE) == ([], "ok"), "a notice counts for 4 days"
+        _noticed(on, one, 80)
+        assert len((await _bell(on, ALICE))[0]) == 1
+        _renew(on, one)
+        assert await _bell(on, ALICE) == ([], "ok")
+        with on.p.admin_engine.begin() as c:  # a renewal that waited on the sweep
+            c.execute(text("UPDATE agent_connection SET idle_notice_at = now(),"
+                           " last_used_at = now() - interval '1 second'"
+                           " WHERE id = CAST(:c AS uuid)"), {"c": one})
+        assert await _bell(on, ALICE) == ([], "ok"), "a used sign-in reads as unused"
+
+    async def test_a_card_holds_no_text_of_the_program(self, on):
+        _signin(on, used=60)
         assert await _pass(on) == (1, 0, 0)
-        [row], _ = await _bell(on, ALICE)
-        assert row["detail"].endswith("in 3 days."), "72 hours after the notice"
-        _noticed(on, one, 49)
-        _signin_used = 29.5
-        with on.p.admin_engine.begin() as c:
-            c.execute(text("UPDATE agent_connection SET last_used_at ="
-                           " now() - make_interval(secs => :s) WHERE id = CAST(:c AS uuid)"),
-                      {"s": _signin_used * DAY, "c": one})
-        [row], _ = await _bell(on, ALICE)
-        assert row["detail"].endswith("in 1 day.")
+        token = bind_tenant(on.a)
+        try:
+            async with _app(on):
+                found = await needs._own_agents(UserContext(
+                    email=ALICE, role=UserRole.EMPLOYEE, organization_id=on.a,
+                    access=build_access([], roles=["member"])))
+        finally:
+            release_tenant(token)
+        [card] = found.signals()
+        assert TOOL not in str(card) and "tool.example" not in str(card)
 
     async def test_nobody_else_sees_it(self, on, monkeypatch):
         monkeypatch.setattr(get_settings(), "agent_unused_signin_orgs", "*")
