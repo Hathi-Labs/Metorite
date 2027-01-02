@@ -14,18 +14,19 @@
  * - `rowActions` decides what shows, and nobody sees the section on their own
  *   page. That is a courtesy. The gateway refuses each act by itself.
  *
- * Fences: `memberDangerZone.live.test.tsx`, `lib/selfGuard.test.ts`,
+ * Fences: `memberDangerZone.live.test.tsx`, `e2e/member-danger-dialogs.spec.ts`, `lib/selfGuard.test.ts`,
  * `tests/unit/test_admin_member_offboarding.py` and
  * `tests/unit/test_admin_member_purge.py`.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import CollapsibleSection from "@/components/ui/Collapsible";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import Input from "@/components/ui/Input";
+import Modal from "@/components/ui/Modal";
 import type { Member, PurgeResult } from "@/app/settings/members/types";
 import { purgeConfirmed } from "./lib/confirmPurge";
 import { DANGER_LINES, purgeAlternative, removeCopy, suspendCopy, type CopyPart } from "./lib/rosterView";
@@ -369,6 +370,7 @@ function RemoveDialog({
   onConfirm: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
+  const footer = useRef<HTMLDivElement>(null);
   /**
    * D63's last requirement (H-49 slice 2): **the dialog must state the split
    * in numbers BEFORE the click** — *"14 tasks — 3 handed over, 11 sealed,
@@ -408,14 +410,19 @@ function RemoveDialog({
   const handoverLine = copy.showSeal ? describeHandover(seal ?? null) : null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/60" onClick={onClose} />
-      <div className="relative max-h-full w-full max-w-md overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-2xl">
-        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-          <Icon name="UserMinus" size={15} className="text-destructive" />
-          {copy.title}
-        </h2>
-        <p className="mt-2 text-xs text-muted-foreground">
+    <Modal
+      open
+      onClose={onClose}
+      title={copy.title}
+      icon="UserMinus"
+      size="md"
+      closeLabel="Cancel"
+      // Enter twice on the act must not remove.
+      initialFocus={() => footer.current?.querySelector<HTMLElement>("[data-cancel]") ?? true}
+    >
+      {/* A low screen scrolls the words, never the buttons. */}
+      <div className="min-h-0 overflow-y-auto p-4">
+        <p className="text-xs text-muted-foreground">
           <span className="font-mono text-foreground">{member.email}</span>{" "}
           {copy.effect}
         </p>
@@ -448,24 +455,24 @@ function RemoveDialog({
           </div>
         )}
 
-        <div className="mt-5 flex justify-end gap-2">
-          <Button variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="destructive"
-            loading={busy}
-            onClick={() => {
-              setBusy(true);
-              void onConfirm();
-            }}
-            disabled={busy}
-          >
-            {copy.confirm}
-          </Button>
-        </div>
       </div>
-    </div>
+      <div ref={footer} className="flex shrink-0 justify-end gap-2 border-t border-border px-4 py-3">
+        <Button variant="secondary" onClick={onClose} data-cancel="">
+          Cancel
+        </Button>
+        <Button
+          variant="destructive"
+          loading={busy}
+          onClick={() => {
+            setBusy(true);
+            void onConfirm();
+          }}
+          disabled={busy}
+        >
+          {copy.confirm}
+        </Button>
+      </div>
+    </Modal>
   );
 }
 
@@ -498,20 +505,24 @@ function PurgeDialog({
 }) {
   const [busy, setBusy] = useState(false);
   const [typed, setTyped] = useState("");
+  const field = useRef<HTMLInputElement>(null);
   // The rule lives in `confirmPurge.ts` and is unit-tested there. Inline, it
   // was fenced only by a grep for the surrounding copy, and `= true` passed.
   const confirmed = purgeConfirmed(typed, member.email);
   const alternative = purgeAlternative(member);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/60" onClick={onClose} />
-      <div className="relative max-h-full w-full max-w-md overflow-y-auto rounded-xl border border-destructive/40 bg-card p-5 shadow-2xl">
-        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-          <Icon name="Trash2" size={15} className="text-destructive" />
-          Delete {member.display_name || member.email} permanently?
-        </h2>
-        <p className="mt-2 text-xs text-muted-foreground">
+    <Modal
+      open
+      onClose={onClose}
+      title={`Delete ${member.display_name || member.email} permanently?`}
+      icon="Trash2"
+      size="md"
+      closeLabel="Cancel"
+      initialFocus={field}
+    >
+      <div className="min-h-0 overflow-y-auto p-4">
+        <p className="text-xs text-muted-foreground">
           This cannot be undone.{" "}
           <span className="font-mono text-foreground">{member.email}</span> stops
           existing as a member; there is no row left to re-activate.
@@ -567,30 +578,30 @@ function PurgeDialog({
         </label>
         <Input
           type="text"
-          autoFocus
+          ref={field}
           aria-label={`Type ${member.email} to confirm`}
           value={typed}
           onChange={(e) => setTyped(e.target.value)}
           className="w-full"
         />
 
-        <div className="mt-5 flex justify-end gap-2">
-          <Button variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="destructive"
-            loading={busy}
-            onClick={() => {
-              setBusy(true);
-              void onConfirm();
-            }}
-            disabled={busy || !confirmed}
-          >
-            Delete permanently
-          </Button>
-        </div>
       </div>
-    </div>
+      <div className="flex shrink-0 justify-end gap-2 border-t border-border px-4 py-3">
+        <Button variant="secondary" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button
+          variant="destructive"
+          loading={busy}
+          onClick={() => {
+            setBusy(true);
+            void onConfirm();
+          }}
+          disabled={busy || !confirmed}
+        >
+          Delete permanently
+        </Button>
+      </div>
+    </Modal>
   );
 }
