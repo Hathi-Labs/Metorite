@@ -68,6 +68,7 @@ from gateway.routes.email.core import _tenant_session
 from gateway.routes.notes import dispatch
 from sqlalchemy import text
 
+from tests.unit._attachment_provider import put_mailbox
 from tests.unit._email_fakes import bind_db
 from tests.unit._sql_match import hits
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -240,7 +241,6 @@ class _Mailbox:
 
 
 def _notes_rig(monkeypatch, provider: str) -> _Mailbox:
-    import gateway.routes.email.core as email_core
 
     box = _Mailbox()
     db = _FakeDb([
@@ -271,7 +271,7 @@ def _notes_rig(monkeypatch, provider: str) -> _Mailbox:
         yield await _db()
 
     monkeypatch.setattr(dispatch, "_tenant_session", _tenant_session)
-    monkeypatch.setattr(email_core, "provider_session", _session)
+    put_mailbox(monkeypatch, _session)
     monkeypatch.setattr(dispatch, "_draft_email", _draft)
     monkeypatch.setattr(dispatch, "_segment_texts", _segments)
     return box

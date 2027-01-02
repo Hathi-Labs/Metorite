@@ -355,8 +355,7 @@ async def test_the_subscription_holds_no_session(renewable, world) -> None:
 
 
 async def test_the_two_request_digests_ask_with_no_session(world, monkeypatch) -> None:
-    """The sign-in and the send of "send now" are not part of this fence:
-    EM-T4a-4 owns them."""
+    """The sign-in and the send of "send now" hold none too (EM-T4a-4 slice 6)."""
     asks = _watch_brief(monkeypatch, world.state)
     shown = await digest_mod.get_digest(
         account_id=_ACC, period="day", user=_user())
@@ -365,6 +364,7 @@ async def test_the_two_request_digests_ask_with_no_session(world, monkeypatch) -
     assert shown["brief"] == "Reply to Ada first."
     assert sent == {"sent": True, "to": _ME}
     assert asks == [0, 0]
+    _assert_no_session_across_io(world, asks)
     assert world.state["most"] == 1
 
 

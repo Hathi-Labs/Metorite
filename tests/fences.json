@@ -621,6 +621,7 @@
       "tests/unit/test_email_sent_vector_read_r8.py",
       "tests/unit/test_email_signature_images_r8.py",
       "tests/unit/test_email_signature_settings_r8.py",
+      "tests/unit/test_email_small_sends_no_session_r8.py",
       "tests/unit/test_email_thread_changed.py",
       "tests/unit/test_failure_no_tenant_text.py",
       "tests/unit/test_failure_store_r8.py",
