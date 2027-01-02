@@ -163,6 +163,47 @@ def test_unlink_on_the_page_says_so_when_the_server_did_not_take_it(status):
     assert note is not None and "did not take the revoke" in note
 
 
+@pytest.mark.parametrize("note", ["", "Metorite did not take the revoke. An admin can help."])
+def test_the_refuse_button_does_not_hide_that_the_revoke_failed(tmp_path, note):
+    """Task 7573: the real script of the page, with the fake page of the
+    diagnostics test. The note of the answer stays, and a good answer gets
+    the sentence of a refusal."""
+    import os
+    import shutil
+    import subprocess
+
+    from tests.unit.test_tally_bridge_diagnostics import _HARNESS, _client, new_token
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    stored = new_token()
+    with _client(stored) as c:
+        state = c.get("/setup/api/state", headers={"X-Setup-Key": stored}).json()
+    changes = (
+        ('el("copy-diagnostics").click();', 'el("link-refuse").click();'),
+        ("const state = JSON.parse(process.env.STATE);",
+         "const state = JSON.parse(process.env.STATE);\n"
+         '  if (path.endsWith("/link/unlink")) { state.note = process.env.NOTE || null; }'),
+        ("calls, copied,", 'calls, copied, banner: el("link-line").textContent,'),
+    )
+    text = _HARNESS
+    for old, new in changes:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    harness = tmp_path / "harness.js"
+    harness.write_text(text, encoding="utf-8")
+    script = ROOT / "tally_bridge" / "setup" / "static" / "setup.js"
+    out = subprocess.run(
+        [node, str(harness), str(script), "plain"], capture_output=True, text=True,
+        encoding="utf-8", timeout=60, check=False,
+        env={**os.environ, "STATE": json.dumps(state), "NOTE": note})
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    assert ["POST", "/setup/api/link/unlink"] in [c[:2] for c in got["calls"]]
+    assert got["banner"] == note if note else got["banner"].startswith("Refused. Nothing")
+
+
 def test_a_revoke_by_the_admin_shows_disconnected():
     link = FakeLink()
     link.revoked = True
