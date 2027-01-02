@@ -7665,8 +7665,9 @@ async def _claim_webhook(organization_id: str, signature: str) -> None:
 
     Redis is down, or it does not answer -> no run starts (fail closed), as for
     the nonce of an agent write. The key lives longer than the window of the
-    time. ⚠️ A fault after the claim uses the signature up, so an event starts at
-    most once. The sender signs the event again with a new time."""
+    time. ⚠️ One signature starts an event at most once, and a fault after the
+    claim uses it up. The sender then signs the event again with a new time, so
+    an event whose answer got lost can start twice."""
     import asyncio
 
     from acb_common import tenant_redis

@@ -428,7 +428,7 @@ It now requires an HMAC-SHA256 signature over the time and the raw body in `X-CC
 
 **One event, one run (task 7476).** Three gaps closed before the first route:
 
-- **Time.** The signature covers `<time>.<raw body>`, with the time in `X-CC-Timestamp`. It may be five minutes from ours. A used signature is kept in Redis, and a second request with it gets 409. With Redis down, or with no answer from it in 3 seconds, the answer is 503, and nothing starts. An event starts at most once: a fault after the claim uses the signature up. So for each new try the sender signs the event again with a new time.
+- **Time.** The signature covers `<time>.<raw body>`, with the time in `X-CC-Timestamp`. It may be five minutes from ours. A used signature is kept in Redis, and a second request with it gets 409. With Redis down, or with no answer from it in 3 seconds, the answer is 503, and nothing starts. One signature starts an event at most once, and a fault after the claim uses it up. So for each new try the sender signs the event again with a new time. An event whose answer got lost can then start twice.
 - **Source.** The signed body must name the source of the address. Another source is 400. One global secret can serve several sources, so the address alone proves nothing.
 - **Words of the sender.** They stand under one key, `event_data`. The executor shows it to the model as the data of the event. It never reads a member, a context, a history or a mode from there.
 
