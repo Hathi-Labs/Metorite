@@ -1315,10 +1315,12 @@ async def test_undo_keeps_the_tokens_of_a_refresh(monkeypatch):
     """``undo_execution`` moves the message back. A 401 there refreshes, and
     the route writes the new tokens before it answers."""
     db = _RowDb(SimpleNamespace(
-        status="APPLIED", rule_id=None, message_id="msg-1",
+        status="APPLIED", message_id="msg-1",
         provider_message_id="pm-1", actions_taken=["ARCHIVE"],
-        account_id="acc-1", provider="microsoft", credentials_encrypted="x"))
+        account_id="acc-1", provider="microsoft", credentials_encrypted="x",
+        folder="archive", labels=[]))
     monkeypatch.setattr(runner_mod, "_tenant_session", bind_db(db))
+    monkeypatch.setattr(core_mod, "_tenant_session", bind_db(db))
     monkeypatch.setattr(runner_mod, "_instantiate_provider",
                         lambda name, creds: _RefreshesOnItsCall())
     monkeypatch.setattr(key_store, "get_key_store", lambda: _Store())

@@ -23,7 +23,7 @@ _ROUTES = _ROOT / "apps" / "services" / "gateway" / "gateway" / "routes"
 #: each function that calls IT must name ``mirror_label``.
 _NOTED = {
     ("email/automation/actions.py", "remove_label"): "mirror_removal",
-    ("email/automation/runner.py", "undo_execution"): "mirror_removal",
+    ("email/automation/runner.py", "_undo"): "mirror_removal",
     ("email/transport/messages.py", "update_message"): "note",
     ("email/automation/replyzero.py", "_reconcile_thread_labels"): "note_all",
     ("tasks/capture_email.py", "_tag_thread_task_category"): "note",

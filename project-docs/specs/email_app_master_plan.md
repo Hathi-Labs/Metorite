@@ -2917,7 +2917,7 @@ and org A reads none of it.
    - The guard and the upsert are ONE SQL statement. The upsert carries the `NOT EXISTS`. `_upsert_thread_status` (`replyzero.py:70-129`) upserts on `(account_id, thread_id)`, and PR-A gave it the guard.
    - A voided write writes no row and reconciles no labels.
 7. The EM-T5 shadow helper wraps the ask step only. In `on`, `decide_features.ask` is the ask step.
-8. The composed forms that take `db` stay for the request paths of EM-T4a-4. These paths are `run_rules_on_message` (`runner.py:1010`), `test_rules` (`:94`), `test_rules_recent` (`:137`) and `_process_past_emails_job` (`:1444`). A test may change a call shape. It never changes an expected value.
+8. The composed forms that take `db` stay for the request paths of EM-T4a-4. These paths are `run_rules_on_message` and `_process_past_emails_job`. The two previews left them with EM-T4a-4 slice 7a. A test may change a call shape. It never changes an expected value.
 
 **Moved to EM-T4a-3 (2026-10-04).** This part named three more functions until the audit of 2026-10-04. Each one does I/O of the action tail, so EM-T4a-3 owns it:
 
@@ -3699,7 +3699,7 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 
 ##### EM-T4a-4 — the request jobs
 
-**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ Slice 4a (the thank-you mail and the limit of the token store) is MERGED (#5177, `5dc2b795a0`, 2026-12-27). ✅ Slice 4b (a draft save) is MERGED (#5428, `d4803833bb`, 2026-12-31). ✅ Slice 4c-1 (the card reads) is MERGED (#5529, `d26243dcf6`, 2026-12-31). ✅ Slice 4c-2 (the reply draft of the chat) is MERGED (#5560, `158d798da8`, 2027-01-01). ✅ Slice 4c-3 (the context and the model of that draft) is MERGED (#5574, `b9a0ad48c2`, 2027-01-01). ✅ Slice 4e (an unsubscribe and the filters of a sender) is MERGED (#5596, `5b00de8ab4`, 2027-01-01). ✅ Slice 4d (one mail to many, the post of a team channel) is MERGED (#5616, `3da5d00747`, 2027-01-01). ✅ Slice 5 (the send of a saved draft) is MERGED (#5651, `72cefc63e0`, 2027-01-02, migration 938). 🔨 Slice 6 (three small sends) is BUILT on branch `em-t4a4-6`. Slice 7 (the rule routes) is open. No slice has a flag.
+**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ Slice 4a (the thank-you mail and the limit of the token store) is MERGED (#5177, `5dc2b795a0`, 2026-12-27). ✅ Slice 4b (a draft save) is MERGED (#5428, `d4803833bb`, 2026-12-31). ✅ Slice 4c-1 (the card reads) is MERGED (#5529, `d26243dcf6`, 2026-12-31). ✅ Slice 4c-2 (the reply draft of the chat) is MERGED (#5560, `158d798da8`, 2027-01-01). ✅ Slice 4c-3 (the context and the model of that draft) is MERGED (#5574, `b9a0ad48c2`, 2027-01-01). ✅ Slice 4e (an unsubscribe and the filters of a sender) is MERGED (#5596, `5b00de8ab4`, 2027-01-01). ✅ Slice 4d (one mail to many, the post of a team channel) is MERGED (#5616, `3da5d00747`, 2027-01-01). ✅ Slice 5 (the send of a saved draft) is MERGED (#5651, `72cefc63e0`, 2027-01-02, migration 938). ✅ Slice 6 (three small sends) is MERGED (#5688, `4fe1dd9868`, 2027-01-02). 🔨 Slice 7a (the rule previews and Undo) is BUILT on branch `em-t4a4-7a`. Slices 7b to 7f and 8 are open. No slice has a flag.
 
 | Slice | What | State |
 |---|---|---|
@@ -3714,17 +3714,24 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 | 4d | `send_plain_to_many_as_owner`, with the seam of `channel_post`: `adapters.ReadySend` and `adapters.finish_send` | ✅ Merged |
 | 4e | The filters of a sender: `senders._create_block_filter`, `_remove_block_filter`, both links of `unsubscribe_sender`, and the provider read of `rules.rule_policies`. The review of slice 4c-1 found them | ✅ Merged |
 | 5 | `send_draft_endpoint`, with a stored claim (`draft_claim.py`, table `email_draft_sends`) and its crash rule | ✅ Merged |
-| 6 | Three small sends: `digest.send_digest`, `notes/dispatch._dispatch_email` and `tasks/invite_reply._send` | 🔨 Built |
-| 7 | The rule routes of `runner.py`: "Process past emails", the Apply of one mail, retry, approve and undo (item 3 below). `_reconcile_labels_bg` too, which still holds its rows. Also `core.hydrate_message_body`, the last user of `provider_session` | Open |
-| 8 | Three calls that the review of slice 6 found: "Load older" (`transport/folders.py`), the second block of the Fix route (`actions.correct_applied_labels`) and `_tag_thread_task_category` (`tasks/capture_email.py`) | Open |
+| 6 | Three small sends: `digest.send_digest`, `notes/dispatch._dispatch_email` and `tasks/invite_reply._send` | ✅ Merged |
+| 7a | The two previews of the rules (`runner.test_rules`, `test_rules_recent`) and Undo (`undo_execution`) | 🔨 Built |
+| 7b | `replyzero._reconcile_labels_bg`, which still holds its rows, on `label_settle` (task 7576) | Open |
+| 7c | The "member run", with Repair and Approve (task 7566) | Needs its rules first |
+| 7d | The Apply of one mail, `runner.run_rules_on_message` (task 7577) | After 7c |
+| 7e | "Process past emails" and its status projection (task 7578) | After 7c |
+| 7f | The old forms go: `OneBlock`, `_OneBlockDraft`, `core.hydrate_message_body`, `core.provider_session` (task 7578) | Last |
+| 8 | Three calls that the review of slice 6 found: "Load older" (`transport/folders.py`), the second block of the Fix route (`actions.correct_applied_labels`) and `_tag_thread_task_category` (`tasks/capture_email.py`) (task 7579). It does not wait for slice 7 | Open |
 
 **What waits for EM-T4a-3.** Only the request jobs that reach the action tail wait for it. "Process past emails" is one of them. Item 5 does not reach the tail, so it did not wait.
 
 1. EM-T4a-0 already moved the 12 sites to `_tenant_session()`. This part adds the split only.
 2. `mailbox_owner` keeps its one discovery read (`scheduler_hooks.py:41`).
 3. Each job gets the split of EM-T4a-2 and EM-T4a-3.
-   - "Process past emails", the Apply of one mail, retry and approve call the split form of EM-T4a-3 PR 4 with `db=None`. Then the form that takes `db` goes away.
-4. Lower `H2_BASELINE_ELSEWHERE` by the measured count.
+   - "Process past emails", the Apply of one mail, retry and approve go to the split form of EM-T4a-3 PR 4. Then the form that takes `db` goes away.
+   - **The split form alone is not enough (audit, 2027-01-02).** `rule_run._lock_mail` takes only a mail with no stamp, and these routes work on a mail that has one. So `start()` refuses each reply, forward and webhook, with no error.
+   - Slice 7c must add a run for a member. Its spec says when an old mark counts, what a wait answers, and which claim Approve takes. `RuleRun.release` must never delete a proposal.
+4. Nothing to lower: `H2_BASELINE_ELSEWHERE` has no email site left.
 5. ✅ MERGED as slice 1. The owned fetch of an attachment, `transport/attachments.py::_fetch_owned_attachment`
    (EM-T11). The download route and the text route held one session across `authenticate()` and
    the provider download. See "Slice 1, as built" below.
@@ -3968,6 +3975,36 @@ uv run pytest -q -rs tests/unit/test_email_draft_reply_no_session_r8.py \
   tests/unit/test_db_engine_seam.py
 uv run ruff check tests/unit/test_email_draft_reply_no_session_r8.py \
   tests/unit/test_email_draft_reply_created.py
+```
+
+**Slice 7a, as built (2027-01-02).** The two previews of the mail rules hold no session while the model answers. Undo holds none while the mailbox answers. The slice has no migration and no flag.
+
+- **The previews.** One session reads the mail, the rules and the facts of the sender. It closes, and then `ask_rule_match` and `ask_tells` ask the model. The answers keep each key and value.
+- **Undo reads the run two times.** The second read comes after the sign-in. So an undo that came first answers 400 here, and the move gets the id that the mail has now.
+- **Undo stores each step on its own.** The folder and the new id go in right after the move. The label and the status come last, in one session. Each one tries once more when the pool gave no connection.
+- **The member wins.** Undo writes the folder only while the row holds the folder that it read.
+- **Before, the row of the mail stayed locked** during the label call, and a fault there lost the new id of an Outlook mail.
+- **One limit stays.** Two undos that both pass the second read each call the provider. Both end as UNDONE. On Outlook the later move can answer 404, and a second press then says that the run is undone.
+
+**Slice 7a accepts when.** The tests are in `tests/unit/test_email_rule_routes_no_session_r8.py`.
+
+1. R8: each model ask, sign-in, move and label call sees zero open sessions, and the pool has zero connections out. A companion test proves that the fence can fail.
+2. R8: the answers of the previews keep their shape. A rule that files a mail wins over a rule that runs beside it.
+3. R8: another session can write the row of the mail during the move and during the label call.
+4. R8: Undo uses the id and the status of now. A move by the member during the call wins. A refused label push keeps the label here.
+5. R8: one busy moment after a provider call loses nothing. A rotated token is stored after a good call, a failed one and a refused sign-in.
+6. R8: a mailbox of another member or of another organization gives 404, with no ask and no sign-in.
+
+**Verify with** (slice 7a, on a scratch database).
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_email_rule_routes_no_session_r8.py \
+  tests/unit/test_email_rule_run_split.py tests/unit/test_email_rules_admin.py \
+  tests/unit/test_email_own_labels.py tests/unit/test_email_own_labels_r8.py \
+  tests/unit/test_email_mark_done_r8.py tests/unit/test_email_provider_401_retry.py \
+  tests/unit/test_email_ai_context.py tests/unit/test_email_classify_matches.py \
+  tests/unit/test_email_tool_consolidation.py tests/unit/test_db_engine_seam.py
 ```
 
 **Slice 6, as built (2027-01-02).** Three sends outside the composer hold no session while the mailbox signs in and sends. They are "send the digest now", the mail or the draft of a meeting note, and the reply to a mailed invite. A scan of each use of `provider_session` on `main` found them after slice 5. That scan does not see a route that loads the provider itself. Row 8 names those. The slice has no migration and no flag.
