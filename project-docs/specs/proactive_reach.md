@@ -1003,6 +1003,8 @@ Fence: `test_reach_report_r8.py`.
   row of `reach_outbox`, `reach_signal_log` and `reach_requests` that names them
   in that org. So the nudge report of an old day can count fewer messages after a
   purge. Fence: `tests/unit/test_member_purge_whatsapp_r8.py`.
+  A nudge at the same moment leaves no row *(task 7531)*. Each insert takes its
+  row from `outbox.STILL_HERE`, and the purge locks the member before its deletes.
 - **The mutes and corrections** stay in `user_settings.my_day_prefs`. Reach
   adds no second preference store for them.
 - **Settings → Notifications**, one pane in the Personal Center. Three

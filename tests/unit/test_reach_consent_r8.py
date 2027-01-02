@@ -41,6 +41,7 @@ from gateway.reach import whatsapp as channel
 from gateway.routes.shell import state
 from sqlalchemy import text
 
+from tests.unit._reach_members import add_members, drop_members
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_wac_bot_link_r8 import (  # noqa: F401  (fixtures used by name)
     _BOT,
@@ -58,6 +59,9 @@ TAG = uuid.uuid4().hex[:8]
 A = f"wn1-a-{TAG}@wn1.test"
 B = f"wn1-b-{TAG}@wn1.test"
 C = f"wn1-c-{TAG}@wn1.test"
+#: Two members of org B.
+D = f"wn1-d-{TAG}@wn1.test"
+E = f"wn1-e-{TAG}@wn1.test"
 _MIGRATIONS = Path(__file__).resolve().parents[2] / "infra" / "postgres"
 DAY = state.Day(ZoneInfo("Asia/Kolkata"), 9, 18)
 #: 09:30 in Kolkata: the brief window, in the working hours.
@@ -132,7 +136,7 @@ def world(sent: list[tuple[str, str]], granted: Any,  # noqa: F811
     from gateway.routes.whatsapp_channel import bot_run, inbound
 
     s = get_settings()
-    for name, value in (("reach_enabled", True), ("reach_members", f"{A},{B},{C}"),
+    for name, value in (("reach_enabled", True), ("reach_members", f"{A},{B},{C},{D},{E}"),
                         ("reach_orgs", f"{granted.org_a},{granted.org_b}"),
                         ("reach_brief_template", ""), ("reach_needs_you_template", ""),
                         ("reach_daily_cap", 3)):
@@ -163,8 +167,11 @@ def world(sent: list[tuple[str, str]], granted: Any,  # noqa: F811
     monkeypatch.setattr(bot_run, "record_inbound", turn)
     monkeypatch.setattr(inbound, "_CONSENT_SENT", OrderedDict())
     _wipe(granted)
+    add_members(granted, {A: granted.org_a, B: granted.org_a, C: granted.org_a,
+                          D: granted.org_b, E: granted.org_b})
     yield w
     _wipe(granted)
+    drop_members(granted, A, B, C, D, E)
 
 
 async def _begin(w: Any, org: str, member: str) -> None:
@@ -505,8 +512,8 @@ class TestTheMergeSendsNothing:
     async def test_five_links_and_no_yes(self, world: Any, orgs: str, when: datetime,
                                          monkeypatch: pytest.MonkeyPatch) -> None:
         p = world.p
-        for org, member in ((p.org_a, A), (p.org_a, B), (p.org_a, C), (p.org_b, A),
-                            (p.org_b, B)):
+        for org, member in ((p.org_a, A), (p.org_a, B), (p.org_a, C), (p.org_b, D),
+                            (p.org_b, E)):
             phone = _phone()
             _link(p, org, member, phone)
             _open_window(p, org, member, phone)

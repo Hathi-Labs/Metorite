@@ -80,6 +80,7 @@ from gateway.reach import whatsapp as channel
 from gateway.routes.shell import state
 from sqlalchemy import text
 
+from tests.unit._reach_members import add_members, drop_members
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -264,8 +265,10 @@ def world(promoted, monkeypatch):  # noqa: F811
 
     monkeypatch.setattr(channel, "deliver", deliver)
     _wipe(p)
+    add_members(p, {ME: p.org_a})
     yield ns
     _wipe(p)
+    drop_members(p, ME)
 
 
 def _wipe(p: Any) -> None:

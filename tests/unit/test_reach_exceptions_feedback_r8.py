@@ -48,6 +48,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 # The catalog, the app role and the binding, shared rather than copied.
+from tests.unit._reach_members import add_members, drop_members
 from tests.unit.test_email_keep_separate import (  # noqa: F401  (fixtures used by name)
     _DB_GATE,
     _as_member,
@@ -78,8 +79,10 @@ def _wipe(p) -> None:
 @pytest.fixture(autouse=True)
 def _clean_rows(promoted):  # noqa: F811
     _wipe(promoted)
+    add_members(promoted, {A: promoted.org_a, B: promoted.org_a})
     yield
     _wipe(promoted)
+    drop_members(promoted, A, B)
 
 
 def _card(kind: str, cid: str, at: datetime = NOW) -> dict:
@@ -173,6 +176,7 @@ class TestTheRating:
         p = promoted
         cards = [_card("agent_asks", "1"), _card("source_sync_failed", "2")]
         for org, member in ((p.org_a, A), (p.org_a, B), (p.org_b, A)):
+            add_members(p, {member: org})  # the address moves to the other company
             await _interrupt(p, org, member, cards)
         async with _as_member(p, p.org_a):
             assert await outbox.rate_alert(p.org_a, A, "agent_asks:1", "agent_asks",

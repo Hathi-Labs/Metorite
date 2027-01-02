@@ -33,6 +33,7 @@ from gateway.reach.item_link import item_key
 from gateway.routes.shell import feed, item_chat, needs, open_item, state
 from sqlalchemy import text
 
+from tests.unit._reach_members import move_member
 from tests.unit.test_chat_sessions_is_brief_r8 import graph_as_app, world  # noqa: F401
 from tests.unit.test_shell_needs_r8 import (  # noqa: F401
     _DB_GATE,
@@ -112,8 +113,12 @@ async def test_a_key_opens_for_its_own_member_only(on, seeded):  # noqa: F811
     for got in (await _open(on, key, member=OTHER), await _open(on, key, org=on.org_a), wrong):
         assert (got.status_code, got.json()) == (404, {"detail": item_chat.GONE})
     # The item of the OTHER company, planned there for this same address.
+    move_member(on, ME, on.org_a)  # the address is in one company at a time
     far = f"tasks:{seeded['elsewhere']}"
-    key = await _sent(on, far, org=on.org_a)
+    try:
+        key = await _sent(on, far, org=on.org_a)
+    finally:
+        move_member(on, ME, on.org_b)
     assert (await _open(on, key)).status_code == 404
 
 
