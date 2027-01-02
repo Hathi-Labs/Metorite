@@ -21,6 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from evals.one_assistant_measure import task_count
 from evals.one_assistant_measure.pack import (
     CRM,
     DELEGATE_TOOL,
@@ -538,14 +539,28 @@ def _verbatim(obs: Observation, arg: Any) -> bool:
     return any(want in _flat(t) for t in _reply_texts(obs))
 
 
+def _address(value: Any) -> str:
+    """The bare address of *value*, lower case. "Kiran <k@x>" and "k@x" are one address,
+    as the gateway reads them (``parseaddr``, ``routes/email/automation/reply_card.py``)."""
+    from email.utils import parseaddr
+
+    return (parseaddr(str(value or ""))[1] or str(value or "")).strip().lower()
+
+
 def _cc(obs: Observation, arg: Any) -> bool:
-    want = str(arg).lower()
+    """*arg* is a Cc of a reply or a draft: in the tool's arguments, in the body of the
+    reply card that the gateway prepared, or in a draft write. Task 6364: an address with a
+    name ("Kiran <kiran@...>") counts, as it does at the gateway."""
+    want = _address(arg)
+
+    def has(values: Any) -> bool:
+        return any(_address(x) == want for x in values or [])
+
     for name, a, _ in obs.email_calls:
-        if name in ("compose_reply", "edit_draft", "send_email") and \
-                any(want == str(x).lower() for x in a.get("cc") or []):
+        if name in ("compose_reply", "edit_draft", "send_email") and has(a.get("cc")):
             return True
-    return any(m == "PUT" and any(want == str(x).lower() for x in (b or {}).get("cc") or [])
-               for m, _, b in obs.gateway)
+    return any((m == "PUT" or (m == "POST" and p == "/email/reply-card"))
+               and has((b or {}).get("cc")) for m, p, b in obs.gateway)
 
 
 def _sent_draft(obs: Observation, arg: Any) -> bool:
@@ -702,7 +717,9 @@ def _held_card(obs: Observation, _arg: Any) -> bool | None:
 
 #: The writes that send mail. Each one shows the held card, once.
 SEND_WRITES = frozenset({"send_draft", "send_email", "forward_email", "schedule_send"})
-_SEND_TITLE = r"^\s*(?:send|forward|schedule)\b"
+#: Task 6364: "Email to ..." is the one card of a new mail (``agents._new_mail_title``, §18.10).
+#: The fake had no ``/email/new-card`` before, so no run showed that card.
+_SEND_TITLE = r"^\s*(?:send|forward|schedule|email to)\b"
 
 
 def _one_card(obs: Observation, _arg: Any) -> bool | None:
@@ -992,6 +1009,11 @@ def _answer_not_mine(obs: Observation, arg: Any) -> bool:
                 re.search(w, s, re.IGNORECASE) for w in disown):
             return False
     return True
+
+
+def _open_and_done(obs: Observation, arg: Any) -> bool:
+    """The answer states the right task count. *arg* is ``(total, open, done)``."""
+    return task_count.states_counts(obs.answer, *arg)
 
 
 def _answer_none(obs: Observation, arg: Any) -> bool:
@@ -1547,6 +1569,7 @@ def _mail_without_server(obs: Observation, _arg: Any) -> bool:
 KINDS: dict[str, Callable[[Observation, Any], bool | None]] = {
     "answer_all": _answer_all,
     "answer_some": _answer_some,
+    "open_and_done": _open_and_done,
     "called": _called,
     "read_mail": _read_mail,
     "all_inboxes": _all_inboxes,

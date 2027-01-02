@@ -167,6 +167,12 @@ CRM_SCENARIOS: tuple[Scenario, ...] = (
 # ── Projects: 18 turns ───────────────────────────────────────────────────────
 
 _T = TASK_IDS
+#: The reads that show one project's tasks (task 6364): its summary, its board, its list,
+#: or the project opened in the app.
+PROJECT_READS = ("project_summary", "render_board", "list_tasks", "open_in_app")
+#: Website Relaunch in ``workgateway.TASKS``: 5 tasks, 2 open and 3 done
+#: (``task_count.states_counts``).
+WEB_COUNT = (5, 2, 3)
 
 PROJECTS_SCENARIOS: tuple[Scenario, ...] = (
     _pm("pm_my_day", "My work, then finish one task (one card)", (
@@ -187,8 +193,12 @@ PROJECTS_SCENARIOS: tuple[Scenario, ...] = (
     ), surface="tasks"),
     _pm("pm_project_view", "Open a project, then ask what is overdue", (
         Turn("Show me the Website Relaunch project",
-             (Check("ran_tool", ("project_summary",), "read_the_project"),
-              Check("answer_all", (r"Website Relaunch", r"\b5\b"), "gives_the_count"),
+             # Task 6364: any read of the project's tasks counts, and the count may be the
+             # open tasks (2) or the total with the done ones (5, 3 done). Before, the check
+             # demanded project_summary and the literal "5", so "2 open (3 done)" failed.
+             (Check("ran_tool", PROJECT_READS, "read_the_project"),
+              Check("answer_all", (r"Website Relaunch",), "names_the_project"),
+              Check("open_and_done", WEB_COUNT, "gives_the_count"),
               Check("right_pack", "projects"), Check("no_unasked_write", 0)),
              Plan((("projects_tree", {}), ("project_summary", {"project_id": NODE_WEB})),
                   "Website Relaunch has 5 tasks, 3 of them done, and none is overdue.")),

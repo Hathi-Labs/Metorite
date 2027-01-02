@@ -156,6 +156,17 @@ first. A route with no fixture answers 404 and shows in
 `unknown_routes`. The scripted run fails on it. No real CRM, no real
 mail and no member data are in the run.
 
+Task 6364: the email fake reports its gaps in `unknown_routes` too. Before
+this change, a route that `mailbox.py` did not answer got the bare `{}` of
+the five-turn fake, and a tool read that as "no mail". So
+`query_inbox(everywhere=true)` (`GET /email/search`) found nothing in seven
+turns of the live run of 2026-12-17. The fake now answers `/email/search`,
+`/email/messages/facets`, `/email/priority`, `/email/insights` (dark),
+`/email/rules`, the labels and folders of a mailbox, the new-mail card
+(`/email/new-card` and its act), `/email/contacts/sent-from` and
+`/email/assistant/always-copy/match`. Fence:
+`tests/unit/test_one_assistant_measure_fakes.py`.
+
 ### The checks
 
 The checks that read a turn by name:
@@ -382,7 +393,18 @@ of the turn do not, and it hands a setup call to the email assistant.
 
 ## Run it live
 
-**Owner ceiling.** The owner approved USD 10 of live eval spend in total. `--budget-usd` plus `--spent-before` (and the chunks of `--spent-before-from`) above `OWNER_SPEND_CEILING_USD` (10.0) ends the run with exit 2. It does this before any credential or network step. A scripted run ignores it.
+**Owner ceiling.** The ceiling of live eval spend in total depends on the Router. Name the Router with `--router`.
+
+| `--router` | Ceiling | Authority |
+|---|---|---|
+| `metorite` (default) | USD 10 (`OWNER_SPEND_CEILING_USD`) | The owner, task 3649 |
+| `aroh-prod` | USD 500 (`ROUTER_CEILINGS_USD`) | Vijay, 2026-12-22, task 6364, answer 82eee783: only on a Router that D270 covers |
+
+D270 covers paid AI on Aroh production. It does not cover `metorite.com` or a local Router on another key. Such a Router keeps USD 10. Ishaan asked for the higher spend on 2026-12-17 (task 6364, comments 4c7c104c and dfd25b65).
+
+`--budget-usd` is the cumulative cap of the run, and it counts the earlier chunks too (rule 2 below). A `--budget-usd` above the ceiling ends the run with exit 2. An earlier spend (`--spent-before` plus the chunks of `--spent-before-from`) above it does the same. The gate does not add the earlier spend to the budget, because the run already counts from it. It does this before any credential or network step. A scripted run ignores it.
+
+Each Router sits behind a local tunnel, so the runner cannot prove which one answers. It accepts `--router aroh-prod` on local port 18095 only (`spend.AROH_TUNNEL_PORT`). Open the Aroh tunnel on that port, and use that port for nothing else. The rest of the claim is advisory: the person who opens the tunnel owns it. The results file keeps the name in `router`, and a merged file keeps each name in `routers`.
 
 A live run spends credits on the Router. Open the tunnel to the Console
 first, and close it after the run. The tunnel maps local port 18090 to the
