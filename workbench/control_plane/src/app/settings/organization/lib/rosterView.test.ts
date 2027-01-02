@@ -132,6 +132,9 @@ describe("removeCopy", () => {
     expect(c.confirm).toBe("Remove");
     expect(c.showSeal).toBe(true);
     expect(plainText(c.after)).toContain("use Suspend instead");
+    // Task 7546: no screen gives this access back, so the dialog names the loss.
+    expect(c.effect).toContain("Knowledge space");
+    expect(DANGER_LINES.remove).toContain("Knowledge spaces again");
   });
 });
 

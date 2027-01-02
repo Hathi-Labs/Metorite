@@ -1418,6 +1418,16 @@ accepted proposal embeds only when `KNOWLEDGE_EMBED` names the org.
   through `outbound_guard.py`.
 - A write carries `via` and the actor. An agent write is a draft until a
   person accepts it. The page history is append-only.
+- **A member who leaves loses each access by address** *(task 7546, 2027-01-02)*.
+  A removal and a purge end the grants of that person on a space, the place as a
+  reviewer, and the ownership of a team space. Then an invitation of the same
+  address gives none of these back. A grant to a team or to the whole company stays. A suspension keeps them. An owner or an admin
+  of the organization manages a space that has no owner. The `me` space stays.
+  The audit trail names each space (`org.member_access_ended`). Two limits hold. The
+  author of a draft still reads it after a return. An address with no member row keeps
+  its grants, because a manager can grant an address before its invitation.
+  Seam: `routes/admin/leaver_access.py`. Fence:
+  `tests/unit/test_member_leaves_knowledge_r8.py`.
 - Deleting a member's `me` space is part of offboarding (CP-2g), and the
   pages archive, not delete, for the retention window WS-37 sets.
 - An organization export of its knowledge, as Markdown files in a zip, is one
