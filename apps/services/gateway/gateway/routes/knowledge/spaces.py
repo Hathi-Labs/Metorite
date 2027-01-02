@@ -202,6 +202,12 @@ async def replace_grants(
             )
         if await core.space_level(db, user, space) != "manage":
             raise core.forbidden("Changing the grants of a space needs manage on it.")
+        # Task 7546: the space before its grants, as a removal of a member locks them.
+        await db.execute(
+            text("SELECT 1 FROM kb_spaces WHERE organization_id = CAST(:org AS uuid) "
+                 "AND id = CAST(:sid AS uuid) FOR UPDATE"),
+            {"org": core.org_of(user), "sid": str(space.id)},
+        )
         # §5.2: to grant `org` on a space is an admin act with a blast radius.
         # A `manage` grant on the space may change its groups and emails, and
         # only `knowledge:manage` may add, change or remove the `org` subject.

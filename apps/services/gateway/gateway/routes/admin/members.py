@@ -75,6 +75,7 @@ from gateway.routes.admin._common import (
 # EM-G11f1b (email_app_master_plan.md §12.3.13.9.2). A purge deletes each
 # mailbox of the member, so it tears each one down: the plans and the purge
 # rows inside the transaction, and the teardown after the commit.
+from gateway.routes.admin.leaver_access import end_access_by_address
 from gateway.routes.email.memory_purge import RECORD_MEMBER_PURGES_SQL
 from gateway.routes.email.teardown import (
     MEMBER_MAILBOXES_WHERE,
@@ -602,6 +603,10 @@ async def update_member(
                 # suspension keeps it, as the DELETE door does.
                 await end_person_roles(
                     db, org_id, member["email"], actor_email=admin.email)
+            # Task 7546: the access by address ends too. The way back covers a
+            # person whom an older version removed.
+            if "removed" in (patch.status, member["status"]):
+                await end_access_by_address(db, org_id, member["email"])
             # D63 (H-49) — the personal tree follows the member's standing.
             #
             # IN THE SAME TRANSACTION as the status write, deliberately. A
@@ -806,6 +811,8 @@ async def remove_member_rows(
     await forget_member_profile(db, member["email"])
     # WS-64 PJM-6: an invitation of the same address gives no old project role.
     await end_person_roles(db, org_id, member["email"], actor_email=actor_email)
+    # Task 7546: and no old Knowledge space, draft or shared artifact.
+    await end_access_by_address(db, org_id, member["email"])
     # D63 (H-49) — the SECOND door, and it reaches the same seal.
     #
     # ⚠️ The remove route's own docstring records why: it "used to hold its
@@ -1128,6 +1135,9 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
                 f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
     _PersonRows("nudge_requests", "reach_requests",
                 f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # Task 7546: the stars and the last opening of each artifact of the member.
+    _PersonRows("artifact_stars", "artifact_member",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
     # WS-TOF TOF-2b: the tool failure rows of THIS organization that name the
     # member (``failure_events.member_email``, 30 days of retention). They go
     # with the member. The clause names the bound org beside RLS. The platform
@@ -1415,6 +1425,10 @@ _PURGE_KEEPS: tuple[_PersonRows, ...] = (
     # whole, so the table is on one side only.
     _PersonRows("agent_run_strands", "pm_agent_run_strands",
                 "lower(member_email) = :email"),
+    # Task 7546: the ledger of the agent runs that an assignment of the member
+    # started. It is part of the record of its run, so it stays too (D63).
+    _PersonRows("agent_dispatch_runs", "pm_agent_dispatch_runs",
+                "lower(member) = :email"),
     # FORGE-3 (task 5956, metorite_forge.md §4.4): the start orders that the
     # member gave to a machine. Kept and counted, not deleted: an order is
     # part of the record of its run, the run stays, and a purge deletes no
@@ -1829,6 +1843,8 @@ async def purge_member_rows(
     # personal tree stay (D63).
     deleted["project_grants"] = await end_person_roles(
         db, org_id, addr, actor_email=actor_email)
+    # Task 7546: the access by address in Knowledge and on shared artifacts.
+    deleted.update(await end_access_by_address(db, org_id, addr))
 
     # WS-53 CRM-Q33: the member's address in the CRM state that no delete
     # above reaches, in this transaction, and the member's CRM keys.

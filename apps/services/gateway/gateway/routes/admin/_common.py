@@ -843,6 +843,12 @@ async def provision_member(
         if await has_link(db, org_id, email):
             await unlink_whatsapp(db, org_id, email)
 
+    if existing is not None and existing["status"] == "removed":
+        # Task 7546: nor the old access by address. An older version may have left it.
+        from gateway.routes.admin.leaver_access import end_access_by_address
+
+        await end_access_by_address(db, org_id, email)
+
     # A SAVEPOINT holds the upsert, so a refusal rolls back only this
     # statement and the caller's transaction stays usable.
     try:

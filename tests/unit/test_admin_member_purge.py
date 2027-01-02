@@ -523,7 +523,8 @@ async def test_the_response_says_what_happened_table_by_table(
     # Every step reports, so a step that stopped running is a 0 rather than a
     # missing key nobody notices.
     # PJM-6: the grants on company projects end through ``authority.end_person_roles``.
-    assert set(out.deleted) == {r.key for r in _PURGE_DELETES} | {"project_grants"}
+    assert set(out.deleted) == {r.key for r in _PURGE_DELETES} | {
+        "project_grants", *ACCESS_BY_ADDRESS}
     assert set(out.kept) == {r.key for r in _PURGE_KEEPS}
     assert out.deleted == {
         "role_grants": 1,
@@ -562,6 +563,9 @@ async def test_the_response_says_what_happened_table_by_table(
         "nudges": 0,
         "nudge_signals": 0,
         "nudge_requests": 0,
+        # Task 7546: the fake holds no access by address and no star.
+        **dict.fromkeys(ACCESS_BY_ADDRESS, 0),
+        "artifact_stars": 0,
         # WS-TOF TOF-2b: the fake holds no tool failure row of the member.
         "failure_event_rows": 0,
         # SBX-2: the fake holds no run capability of the member.
@@ -639,6 +643,8 @@ async def test_the_response_says_what_happened_table_by_table(
         "agent_run_strands": 0,
         # FORGE-3: the fake holds no start order of hers. They stay.
         "agent_run_starts": 0,
+        # Task 7546: nor a run that an assignment of the member started.
+        "agent_dispatch_runs": 0,
         # FORGE-W8: the fake holds no seen mark of hers. They stay.
         "agent_run_seen": 0,
         # WS-39 SP-1: the fake holds no cycle capacity row of hers. It stays.
@@ -1730,6 +1736,10 @@ def test_a_store_purge_is_called_by_the_purge_body() -> None:
     missing = sorted(t for t, call in _PURGED_THROUGH_A_STORE.items() if call not in body)
     assert not missing, f"purge_member_rows does not purge: {missing}"
 
+#: The counts of ``leaver_access.end_access_by_address`` (task 7546).
+ACCESS_BY_ADDRESS = ("knowledge_grants", "knowledge_spaces_owned", "knowledge_reviews",
+                     "artifact_shares")
+
 #: The person-keyed tables that were on neither list when the rule below went
 #: schema-wide (WS-MDC CC-5a review F3, 2026-11-07). Each one is a finding: this
 #: change does not decide its purge rule (task 1993). A table leaves the set when
@@ -1740,9 +1750,10 @@ def test_a_store_purge_is_called_by_the_purge_body() -> None:
 #: 2027-01-01: task 7246 sorted the three WhatsApp tables and the three nudge
 #: tables of a member. 32 became 26.
 _PERSON_TABLES_FROZEN_AT_MIGRATION = 348
-_PERSON_TABLES_FROZEN_COUNT = 26
+#: 2027-01-02: task 7546 sorted `artifact_member`. 26 became 25.
+_PERSON_TABLES_FROZEN_COUNT = 25
 _PERSON_TABLES_NOT_YET_SORTED = frozenset({
-    "agent_connection", "app_pins", "artifact_member", "artifacts", "attachments",
+    "agent_connection", "app_pins", "artifacts", "attachments",
     "calendar_day_state", "calendar_rollover_log", "copilot_config",
     "crm_companies", "crm_contacts", "crm_deals", "crm_leads",
     "crm_module_records", "email_detached_purges",

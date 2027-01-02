@@ -1629,20 +1629,22 @@ _PURGE_LOSS_WORDS: dict[str, str] = {
     "studio": "the private Studio skills, skill runs and views, and the tool runs of "
               "the member",
     "own": "the settings, reminders, briefs, goals, focus sessions, push devices, "
-           "machine health reports, machine marks and outages, cloud places, Knowledge favourites, calendar entries, connection "
+           "machine health reports, machine marks and outages, cloud places, Knowledge favourites, artifact stars, calendar entries, connection "
            "asks, the record of module use and the record of acts of the member",
 }
 #: The keys of ``members._PURGE_KEEPS``: what a purge keeps. The same fence.
 _PURGE_KEEPS: frozenset[str] = frozenset({
     "audit_entries", "audit_events", "agent_runs", "shared_rooms", "apps", "workflows",
     "meetings", "knowledge_proposals", "agent_run_strands", "agent_run_starts", "agent_run_seen",
+    "agent_dispatch_runs",
     "cycle_capacity",
     "shared_app_installs", "shared_private_app_installs", "studio_shared_views",
     "studio_shared_skills", "crm_member_targets", "project_changes",
 })
 #: The losses that ``purge_member_rows`` adds outside ``_PURGE_DELETES``.
 _PURGE_MORE_LOSSES = ("the Drive sources of the member, with their keys, the calendar "
-                      "connections, and the access to each company project")
+                      "connections, and the access to each company project, Knowledge "
+                      "space and shared artifact")
 #: What a purge changes in rows that stay (``purge_member_rows``): the
 #: summaries of the member's chats that stay (``clear_for_member``), the
 #: address on the org CRM rules (``crm_rules.scrub_member``) and in the CRM
@@ -1671,6 +1673,9 @@ _REMOVE_SENDS_WORDS = ("Queued sends: each mail send that waits in the member's 
                        "cancelled.")
 #: The same body unlinks the phone (``members.unlink_whatsapp``, task 7415).
 _REMOVE_PHONE_WORDS = "WhatsApp: a linked phone is unlinked. The member links it again after a return."
+#: The same body ends the access by address (``leaver_access``, task 7546).
+_REMOVE_SPACES_WORDS = ("Knowledge: the access to each space ends, also as its owner, and to "
+                        "each shared artifact. A return does not bring it back.")
 _PURGE_UNTYPED = ("A purge deletes {email} for good, so the chat needs that exact address in "
                   "your own words of this message. Type the address, and ask again. If the "
                   "address holds an accent mark the chat cannot check, purge it on the Members "
@@ -1808,7 +1813,8 @@ async def remove_member(email: str) -> dict[str, Any]:
              ("tasks", f"Personal tasks: {n['tasks']} in {n['projects']} projects. "
                        f"{n['handed_over']} handed over, {n['sealed']} sealed, not deleted."),
              ("sends", _REMOVE_SENDS_WORDS),
-             ("phone", _REMOVE_PHONE_WORDS)])
+             ("phone", _REMOVE_PHONE_WORDS),
+             ("spaces", _REMOVE_SPACES_WORDS)])
         if decision != "approved":
             return oa._not_done(decision)
         changed = await _member_still(target, row, decision)
