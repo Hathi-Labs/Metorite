@@ -530,6 +530,7 @@ function PurgeDialog({
         <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-muted-foreground">
           <li>Their member record, role grants and permission overrides</li>
           <li>Team and room memberships, and app access grants</li>
+          <li>Their access to Knowledge spaces, also as owner or reviewer</li>
           <li>
             Connected accounts and their stored credentials — mailbox, WhatsApp
             number, task workspace. Everything mirrored from them goes with the

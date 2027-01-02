@@ -606,7 +606,8 @@ async def update_member(
             # Task 7546: the access by address ends too. The way back covers a
             # person whom an older version removed.
             if "removed" in (patch.status, member["status"]):
-                await end_access_by_address(db, org_id, member["email"])
+                await end_access_by_address(
+                    db, org_id, member["email"], actor_email=admin.email)
             # D63 (H-49) — the personal tree follows the member's standing.
             #
             # IN THE SAME TRANSACTION as the status write, deliberately. A
@@ -812,7 +813,8 @@ async def remove_member_rows(
     # WS-64 PJM-6: an invitation of the same address gives no old project role.
     await end_person_roles(db, org_id, member["email"], actor_email=actor_email)
     # Task 7546: and no old Knowledge space, draft or shared artifact.
-    await end_access_by_address(db, org_id, member["email"])
+    await end_access_by_address(
+        db, org_id, member["email"], actor_email=actor_email)
     # D63 (H-49) — the SECOND door, and it reaches the same seal.
     #
     # ⚠️ The remove route's own docstring records why: it "used to hold its
@@ -1844,7 +1846,8 @@ async def purge_member_rows(
     deleted["project_grants"] = await end_person_roles(
         db, org_id, addr, actor_email=actor_email)
     # Task 7546: the access by address in Knowledge and on shared artifacts.
-    deleted.update(await end_access_by_address(db, org_id, addr))
+    deleted.update(await end_access_by_address(
+        db, org_id, addr, actor_email=actor_email))
 
     # WS-53 CRM-Q33: the member's address in the CRM state that no delete
     # above reaches, in this transaction, and the member's CRM keys.
