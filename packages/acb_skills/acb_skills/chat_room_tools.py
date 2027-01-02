@@ -173,8 +173,8 @@ _ALREADY_IN = ("That person is in the chat already. Change the role with change_
                "Nothing changed.")
 _NOT_IN_ROOM = ("The chat holds no person or group with that name or address. Read the room "
                 "first. Nothing changed.")
-_MANY_IN_ROOM = ("More than one row of the chat matches that name or address. Use Share "
-                 "in that chat. Nothing changed.")
+_MANY_IN_ROOM = ("More than one row of the chat matches that name or address. Send the address of "
+                 "the person, or use Share in that chat. Nothing changed.")
 _NO_TURNS = "The chat has no message yet. Send a message in it first. Nothing changed."
 _NOT_OWNER = ("Only an owner of the chat adds people, changes roles and removes people. "
               "Nothing changed.")
@@ -509,8 +509,11 @@ async def _named(member: str, text: str) -> tuple[list[dict[str, Any]] | None, s
     The route finds one part of a name, and an accent does not count there. An apostrophe does. So a
     name goes as its longest word, and "O'Brien" finds the one with the curly apostrophe too (task
     7548). Each word stands in each name that fits. So one answer that is not full holds them all,
-    and a full one tries the next word. With only full answers, a second person can be missing."""
-    parts = [] if run_member_address(text) is not None else name_parts(text)
+    and a full one tries the next word. With only full answers, a second person can be missing.
+    One person at most has an address, so an address takes each answer."""
+    if run_member_address(text) is not None:
+        return await _directory(member, text)
+    parts = name_parts(text)
     for words in sorted(dict.fromkeys(parts), key=len, reverse=True)[:MAX_NAME_WORDS] or [text]:
         people, full, why = await _search(member, words)
         if not full:
@@ -631,8 +634,9 @@ def _person_text(raw: Any) -> tuple[str, str]:
 def _match(entries: list[dict[str, Any]], text: str, key: str,
            name: str) -> list[dict[str, Any]]:
     """The entries whose address equals *text*, or else whose whole name has the words of it. Case,
-    an accent, an apostrophe and the order of the words do not count, so the caller sees two people
-    with near names (task 7548). A name with no letter must be equal."""
+    an accent and the order of the words do not count, and each sign, such as an apostrophe, only
+    ends a word. So the caller sees two people with near names (task 7548). A name with no letter
+    must be equal."""
     address = run_member_address(text)
     if address is not None:
         return [e for e in entries if str(e.get(key) or "").lower() == address.lower()]
@@ -751,9 +755,16 @@ def _in_room(room: dict[str, Any], text: str) -> tuple[dict[str, Any] | None, st
     parts = _parts(room)
     found = [p for p in parts if str(p.get("subject")).lower() == text.lower()]
     if not found:
-        found = _match(parts, text, "subject", "displayName")
+        # Signs count in the name of a group: "C#" is not "C++".
+        rooms = [p for p in parts if run_member_address(p.get("subject")) is None]
+        found = (_match([p for p in parts if p not in rooms], text, "subject", "displayName")
+                 + [p for p in rooms if str(p.get("displayName") or "").strip().casefold()
+                    == text.casefold()])
     if not found:
         return None, _NOT_IN_ROOM
+    # Two near names come before the owner check, else an owner gives a false reason.
+    if len({str(p.get("subject")).lower() for p in found}) > 1:
+        return None, _MANY_IN_ROOM
     # Each row whose subject equals the match with no case counts. One owner
     # among them refuses (decision 2), and two rows refuse too.
     same = [p for p in parts

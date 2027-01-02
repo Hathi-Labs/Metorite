@@ -707,6 +707,17 @@ async def test_a_full_answer_of_the_directory_tries_the_next_word(gw: Gateway, c
     assert card.cards == [] and gw.writes() == []
 
 
+async def test_an_exact_address_wins_in_a_full_answer(gw: Gateway, card: Card) -> None:
+    """The route finds a part of an address too. Mutation: the rule of a full answer binds it."""
+    gw.people = [{"subject": "ha@par11b.test", "displayName": "Ha", "kind": "person"},
+                 *({"subject": f"x{i}ha@par11b.test", "displayName": "X", "kind": "person"}
+                   for i in range(cr.DIRECTORY_MAX))]
+    with _main_chat():
+        out = await _pack("share_chat", chat_id=CID, person="ha@par11b.test")
+    assert out["ok"] is True, out
+    assert gw.writes()[0]["body"]["subject"] == "ha@par11b.test"
+
+
 def test_the_cap_of_the_directory_is_the_one_of_the_route() -> None:
     from gateway.routes import rooms
 
@@ -714,16 +725,28 @@ def test_the_cap_of_the_directory_is_the_one_of_the_route() -> None:
     assert f"ORDER BY COALESCE(display_name, email) LIMIT {cr.DIRECTORY_MAX}" in sql
 
 
+@pytest.mark.parametrize("twin", ["member", "owner"])
 @pytest.mark.parametrize("name", ["change_chat_role", "remove_from_chat"])
 async def test_two_people_of_the_chat_with_near_names_change_nobody(
-    gw: Gateway, card: Card, name: str,
+    gw: Gateway, card: Card, name: str, twin: str,
 ) -> None:
+    """With an owner too: "the chat never takes the Owner role" is a false reason there."""
     gw.rooms[CID]["participants"] += [_person("d1@par11b.test", "member", "Ana Diaz"),
-                                      _person("d2@par11b.test", "member", "Ana Díaz")]
+                                      _person("d2@par11b.test", twin, "Ana Díaz")]
     role = {"role": "viewer"} if name == "change_chat_role" else {}
     with _main_chat():
         _refused(await _pack(name, chat_id=CID, person="Ana Diaz", **role), cr._MANY_IN_ROOM)
     assert card.cards == [] and gw.writes() == []
+
+
+async def test_the_signs_of_a_group_name_count(gw: Gateway, card: Card) -> None:
+    """Mutation: a group takes the rule of a person -> "C++" removes "C#"."""
+    gw.rooms[CID]["participants"].append(_person("group:c-sharp", "member", "C#"))
+    with _main_chat():
+        _refused(await _pack("remove_from_chat", chat_id=CID, person="C++"), cr._NOT_IN_ROOM)
+        assert card.cards == [] and gw.writes() == []
+        out = await _pack("remove_from_chat", chat_id=CID, person="c#")
+    assert out["ok"] is True, out
 
 
 @pytest.mark.parametrize("person", ["org", "group:eng", "Everyone", "the whole organization",

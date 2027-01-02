@@ -415,8 +415,15 @@ async def test_two_readers_with_near_names_give_a_choice_and_no_card(
 
 async def test_a_name_that_too_many_people_have_asks_for_the_address(gw: Gateway, card: Any) -> None:
     gw.people += [(f"b{i}@par11b.test", "Berg") for i in range(100)]
-    _no(await _ask("link_whatsapp_group", group="Dispatch", readers=["Berg"]), "Send the address")
+    _no(await _ask("link_whatsapp_group", group="Dispatch", readers=["Berg"]), "Too many people")
     assert not card.cards and not gw.writes()
+
+
+async def test_an_exact_address_wins_in_a_full_answer(gw: Gateway, card: Any) -> None:
+    """"me" is an address too, and the route finds a part of an address."""
+    gw.people += [(f"x{i}{ARUN}", "X") for i in range(100)] + [(f"x{i}{MEMBER}", "X") for i in range(100)]
+    out = await _ask("link_whatsapp_group", group="Dispatch", readers=[ARUN, "me"])
+    assert out["ok"] is True, out
 
 
 async def test_two_groups_of_one_name_ask_for_the_id(gw: Gateway, card: Any) -> None:
