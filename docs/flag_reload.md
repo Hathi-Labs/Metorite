@@ -2508,6 +2508,38 @@ the next tick. The owner must treat a change of this list as part of the
 expiry decision. `PACKAGE_EXPIRY_ENABLED` does not reload. Only a restart
 changes it.
 
+`PAGE_ORG_CHECK_MODES` says what the gateway does when a save names the
+organization that its page was opened for (`saas_multitenancy.md` §11 MT-1k).
+The value has `org=mode` pairs, and `*` names each org. A mode is `off`, `log`
+or `refuse`, and the default is `off`. `log` writes one bounded line,
+`auth.page_org_check`, and refuses nothing. `refuse` answers 409
+`other_organization` for a different organization or member. The check compares
+a value only when the page sent one. The line says `different` or `missing`.
+
+| The organization | The member | In `log` | In `refuse` |
+|---|---|---|---|
+| equal | equal | passes, no line | passes, no line |
+| different | any | passes, line `different` | 409, line `different` |
+| any | different | passes, line `different` | 409, line `different` |
+| not sent | equal or not sent | passes, line `missing` | passes, line `missing` |
+| equal | not sent | passes, line `missing` | passes, line `missing` |
+
+A pair with an unknown mode counts as not there. That org then reads `*`.
+
+An error in the check writes one line, `auth.page_org_check_failed`. Look for
+that line before `refuse` too.
+
+Its one reader is `acb_auth.page_org_check.mode_for`, on the org of the session.
+A reload applies a change. Set `log` first, and read the lines before `refuse`.
+The flip is `enforcement-flip`, after the owner preview (D218).
+
+⚠️ The chat names its page from task 7424. Set no `refuse` before that task is
+live.
+
+⚠️ Do not change `IDENTITY_CUTOVER` and set `refuse` in one window. The member
+id changes with `IDENTITY_CUTOVER`. An open page then gets 409 until the member
+loads it again.
+
 `PERM_READ_GRANT_ORGS` turns on one grant at connection (PERM-1, task 5527,
 `agent_architecture.md` §12.2 WS-8c item 34). For each listed org, a READ of a
 granted MCP server or API connection runs with no card in a member's chat, also

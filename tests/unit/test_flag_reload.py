@@ -602,6 +602,21 @@ def test_crm_saved_funnels_orgs_reload_and_the_reader_follows(env, monkeypatch) 
     assert not saved_funnels_allowed("initech")
 
 
+def test_page_org_check_modes_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """MT-1k. The reader answers a mode, so the flag is not in the table above."""
+    from acb_auth.page_org_check import mode_for
+
+    org = "00000000-0000-4000-8000-00000000000a"
+    other = "00000000-0000-4000-8000-00000000000b"
+    assert fr.reloadable("PAGE_ORG_CHECK_MODES")
+    monkeypatch.setenv("PAGE_ORG_CHECK_MODES", "")
+    get_settings.cache_clear()
+    assert mode_for(org) == "off"
+    env(**{**_START, "PAGE_ORG_CHECK_MODES": f"*=log,{org}=refuse"})
+    assert "PAGE_ORG_CHECK_MODES" in fr.reload_flags().applied
+    assert (mode_for(org), mode_for(other)) == ("refuse", "log")
+
+
 def test_the_reader_table_is_sorted_by_flag_name() -> None:
     assert list(_READERS) == sorted(_READERS), "put a new line at its sorted place"
 

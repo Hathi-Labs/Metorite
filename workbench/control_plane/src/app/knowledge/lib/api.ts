@@ -25,6 +25,8 @@ import type {
 import type { PageVersionBody } from "./history";
 import type { Proposal } from "./review";
 import { updatedAfter, type SearchFilters } from "./searchFilters";
+import { pageAccountHeaders } from "@/lib/pageAccount";
+import { otherOrganizationText } from "@/lib/pageAccountHeaders";
 
 export class KnowledgeError extends Error {
   status: number;
@@ -54,7 +56,7 @@ export function detailOf(body: unknown): string {
       )
       .join("; ");
   }
-  return "";
+  return otherOrganizationText(detail) ?? "";
 }
 
 /** The one way to call the gateway. A second `fetch` path is a defect. */
@@ -114,7 +116,12 @@ export function getPage(id: string): Promise<PageDetail> {
 
 /** Make a draft. With no `space_id`, the gateway puts it in `me`. */
 export function createPage(body: PageCreateBody): Promise<PageWritten> {
-  return call<PageWritten>("/pages", { method: "POST", body: JSON.stringify(body) });
+  return call<PageWritten>("/pages", {
+    method: "POST",
+    // The save names the organization that its page was opened for.
+    headers: pageAccountHeaders(),
+    body: JSON.stringify(body),
+  });
 }
 
 /** Edit the title or the body. The gateway writes one version. */

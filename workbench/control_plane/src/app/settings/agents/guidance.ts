@@ -12,6 +12,7 @@
  * decides each save, and a 403 from it shows in the same place.
  */
 import type { ProjectTree } from "@/lib/accessTree";
+import { otherOrganizationText } from "@/lib/pageAccountHeaders";
 
 /** The longest block of guidance. The gateway answers 422 above it (`BLOCK_MAX`). */
 export const GUIDANCE_MAX = 8000;
@@ -220,7 +221,8 @@ export function isTurnedOff(status: number, detail: unknown): boolean {
  * one as text. `length` is the length of the text that the member sent.
  */
 export function saveFailure(status: number, detail: unknown, length = 0): string {
-  const said = typeof detail === "string" && detail.trim() ? detail.trim() : "";
+  const said =
+    typeof detail === "string" && detail.trim() ? detail.trim() : (otherOrganizationText(detail) ?? "");
   if (isTurnedOff(status, detail)) {
     return "Rules for AI agents are not turned on for your company, so the text was not saved.";
   }
