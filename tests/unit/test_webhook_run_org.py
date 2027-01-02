@@ -1,17 +1,19 @@
-"""Task 6833: a run that a signed webhook starts has an organization, or it does not start.
+"""Tasks 6833 and 7476: a signed webhook starts one run of one organization, or none.
 
 The HMAC proves the secret of the deployment, never a tenant. So the org comes from the owner
-of the deployment ``agents.json`` (``AGENT_REGISTRY_ORGS``), and never from the event.
+of the deployment ``agents.json`` (``AGENT_REGISTRY_ORGS``), and never from the event. One
+signature works once, near its own time, and for the source that its body names.
 """
 from __future__ import annotations
 
 import hashlib
 import hmac
 import json
+import time
 from typing import Any
 
 import pytest
-from acb_common import get_settings
+from acb_common import get_settings, tenant_redis
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from gateway.routes import agent as agent_routes
@@ -21,8 +23,32 @@ OTHER = "0b6f1f0a-6c1e-4d0e-9a3b-2f1d5c7e8a02"
 SECRET = "a-test-secret"
 
 
+class Store:
+    """The one Redis command of the door. ``down`` makes it fail."""
+
+    def __init__(self) -> None:
+        self.keys: dict[str, int] = {}
+        self.down = False
+
+    async def set(self, key: Any, _value: str, *, nx: bool, ex: int) -> bool | None:
+        if self.down:
+            raise ConnectionError("no Redis")
+        assert nx
+        if str(key) in self.keys:
+            return None
+        self.keys[str(key)] = ex
+        return True
+
+
 @pytest.fixture
-def send(monkeypatch, tmp_path):
+def store(monkeypatch) -> Store:
+    made = Store()
+    monkeypatch.setattr(tenant_redis, "get_tenant_redis", lambda: made)
+    return made
+
+
+@pytest.fixture
+def send(monkeypatch, tmp_path, store):
     """Send one signed event, and give back the answer and the started runs."""
     agents = tmp_path / "agents.json"
     agents.write_text(json.dumps([{
@@ -45,14 +71,19 @@ def send(monkeypatch, tmp_path):
     app = FastAPI()
     app.include_router(agent_routes.router)
 
-    def _send(orgs: str, payload: dict[str, Any], event_type: str = "deal.won"):
+    def _send(orgs: str, payload: dict[str, Any], event_type: str = "deal.won", *,
+              source: str = "zoho", sent: Any = None, header: Any = None, prefix: str = "sha256=",
+              code: int = 202):
+        """*sent* is the time that the signature covers, and *header* the time that goes out."""
         monkeypatch.setattr(get_settings(), "agent_registry_orgs", orgs)
-        body = json.dumps({"source": "zoho", "event_type": event_type, "payload": payload}).encode()
-        sign = hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
+        body = json.dumps({"source": source, "event_type": event_type, "payload": payload}).encode()
+        sent = str(int(time.time()) if sent is None else sent)
+        sign = hmac.new(SECRET.encode(), sent.encode() + b"." + body, hashlib.sha256).hexdigest()
         with TestClient(app) as client:
             got = client.post("/agent/webhook/zoho", content=body, headers={
-                "X-CC-Signature": f"sha256={sign}", "Content-Type": "application/json"})
-        assert got.status_code == 202, got.text
+                "X-CC-Signature": f"{prefix}{sign}", "Content-Type": "application/json",
+                "X-CC-Timestamp": str(sent if header is None else header).encode("latin-1")})
+        assert got.status_code == code, got.text
         return got.json(), runs
 
     return _send
@@ -94,3 +125,56 @@ def test_the_owner_of_the_file(monkeypatch, orgs: str, owner: str | None) -> Non
     assert agent_routes._agents_file_owner(ORG.upper()) is (owner == ORG)
     assert agent_routes._agents_file_owner(OTHER) is False
     assert agent_routes._agents_file_owner(None) is False
+
+
+# ── One event, one run (task 7476) ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize("prefix", ["sha256=", ""])
+def test_a_captured_request_starts_no_second_run(send, prefix: str) -> None:
+    """Mutations: no claim; a claim of the words of the header and not of the signature."""
+    now = int(time.time())
+    send(ORG, {"deal": 7}, sent=now)
+    said, runs = send(ORG, {"deal": 7}, sent=now, prefix=prefix, code=409)
+    assert len(runs) == 1, said
+    # The same event with a new time is another delivery.
+    assert len(send(ORG, {"deal": 7}, sent=now + 1)[1]) == 2
+
+
+def test_a_used_signature_outlives_its_window(send, store) -> None:
+    """A time five minutes ahead stays good for ten. Mutation: a claim of five minutes."""
+    send(ORG, {}, sent=int(time.time()) + 290)
+    assert [ex > 2 * agent_routes._WEBHOOK_WINDOW_S for ex in store.keys.values()] == [True]
+    assert next(iter(store.keys)).startswith(f"cc:{ORG}:")
+
+
+@pytest.mark.parametrize("away", [-400, 400])
+def test_an_old_or_a_future_time_starts_nothing(send, store, away: int) -> None:
+    """Mutation: no window, or a window of one side."""
+    _, runs = send(ORG, {}, sent=int(time.time()) + away, code=401)
+    assert (runs, store.keys) == ([], {})
+
+
+@pytest.mark.parametrize("header", ["", "now", "-5", "1e9", "\u00b2"])
+def test_a_time_that_is_no_number_is_refused(send, header: str) -> None:
+    """Signed or not, it is 401 and never a 500."""
+    assert send(ORG, {}, sent=header, code=401)[1] == []
+    assert send(ORG, {}, header=header, code=401)[1] == []
+
+
+def test_the_signature_covers_the_time(send) -> None:
+    """Mutation: the signature covers the body only, so a new time renews a captured request."""
+    now = int(time.time())
+    assert send(ORG, {}, sent=now - 200, header=now, code=401)[1] == []
+
+
+def test_an_event_of_another_source_is_refused(send, store) -> None:
+    """One secret serves both here. Mutation: no check of the source."""
+    _, runs = send(ORG, {}, source="email", code=400)
+    assert (runs, store.keys) == ([], {})
+
+
+def test_with_no_redis_nothing_starts(send, store) -> None:
+    """Mutation: an outage of Redis lets the event in."""
+    store.down = True
+    assert send(ORG, {}, code=503)[1] == []

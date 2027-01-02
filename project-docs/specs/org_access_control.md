@@ -426,6 +426,14 @@ It now requires an HMAC-SHA256 signature over the raw body in `X-CC-Signature`, 
 
 **The organization of the run (task 6833).** The signature proves the secret of the deployment, and not a tenant. So the run is of the one organization that owns the deployment `agents.json` (`_agents_file_org`, from `AGENT_REGISTRY_ORGS`). With `*`, with several organizations or with none, no agent starts, and the log says `webhook.no_organization`. The organization never comes from the event. Fence: `tests/unit/test_webhook_run_org.py`.
 
+**One event, one run (task 7476).** Three gaps closed before the first route:
+
+- **Time.** The signature covers `<time>.<raw body>`, with the time in `X-CC-Timestamp`. It may be five minutes from ours. A used signature is kept in Redis, and a second request with it gets 409. With Redis down the answer is 503, and nothing starts.
+- **Source.** The signed body must name the source of the address. Another source is 400. One global secret can serve several sources, so the address alone proves nothing.
+- **Words of the sender.** They stand under one key, `event_data`. The executor shows it to the model as the data of the event. It never reads a member, a context, a history or a mode from there.
+
+Fences: `tests/unit/test_webhook_run_org.py` and `tests/unit/test_webhook_run_memberless.py`.
+
 ---
 
 ## 8c. Default-deny authentication (BO-2 residual #1)
