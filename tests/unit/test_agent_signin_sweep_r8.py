@@ -32,6 +32,7 @@ Run::
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -47,6 +48,7 @@ from acb_auth import UserContext, UserRole, agent_oauth, agent_tokens, build_acc
 from acb_common import env_guard, get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from gateway import agent_run_sweep, agent_signin_sweep
+from gateway.routes import agent_access
 from gateway.routes.projects import filters
 from gateway.routes.shell import feed, needs
 from sqlalchemy import text
@@ -488,3 +490,49 @@ class TestTheBell:
         _noticed(on, _signin(on, used=60), 1)
         monkeypatch.setattr(get_settings(), "agent_unused_signin_orgs", "")
         assert await _bell(on, ALICE) == ([], "absent")
+
+
+async def _cards(w: Any, email: str) -> dict[str, dict]:  # noqa: F811
+    """The answer of ``GET /agent-access/connections``, by the id of the sign-in."""
+    user = UserContext(email=email, role=UserRole.EMPLOYEE, organization_id=w.a,
+                       access=build_access([], roles=["member"]))
+    token = bind_tenant(w.a)
+    try:
+        async with _app(w):
+            answer = await agent_access.list_my_connections(user, None, None)
+    finally:
+        release_tenant(token)
+    return {row["id"]: row for row in json.loads(answer.body)["connections"]}
+
+
+@_DB_GATE
+class TestTheCard:
+    """EA-20e: the list of the member says which sign-in ends, and when."""
+
+    async def test_only_a_sign_in_with_a_notice_has_the_day(self, on):
+        old, new = _signin(on, used=60), _signin(on, used=1)
+        works = _signin(on, used=28)
+        _refresh(on, works, 2)
+        assert all("unused_end" not in row for row in (await _cards(on, ALICE)).values())
+        assert await _pass(on) == (2, 0, 0)
+        cards = await _cards(on, ALICE)
+        assert "unused_end" not in cards[new]
+        assert cards[old]["unused_end"]["works"] is False
+        assert cards[works]["unused_end"]["works"] is True
+        assert cards[old]["unused_end"]["ends_at"] > cards[old]["last_used_at"]
+        _renew(on, old)
+        assert "unused_end" not in (await _cards(on, ALICE))[old]
+
+    async def test_the_flag_off_and_a_failed_read_keep_the_list(self, on, monkeypatch):
+        one = _signin(on, used=60)
+        assert await _pass(on) == (1, 0, 0)
+
+        async def broken(*_: Any) -> list[Any]:
+            raise RuntimeError("no answer")
+
+        with monkeypatch.context() as m:
+            m.setattr(agent_tokens, "unused_notices", broken)
+            assert "unused_end" not in (await _cards(on, ALICE))[one]
+            m.setattr(get_settings(), "agent_unused_signin_orgs", "")
+            assert "unused_end" not in (await _cards(on, ALICE))[one]
+        assert "unused_end" in (await _cards(on, ALICE))[one]

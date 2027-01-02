@@ -112,6 +112,7 @@ function Computer({
               <span className="min-w-0 truncate text-sm font-medium text-foreground">{computer.name}</span>
               {box ? <BoxBadges row={box} /> : null}
               {moved ? <Badge tone="warning">New address</Badge> : null}
+              {rows.some((row) => row.unused_end) ? <Badge tone="warning">Ends soon</Badge> : null}
             </span>
             <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs font-normal">
               <span data-testid="computer-status" className={computer.sessions > 0 ? "text-success" : "text-muted-foreground"}>
@@ -137,8 +138,8 @@ function Computer({
 }
 
 /**
- * "Not active now". A warning inside shows on the closed line, so an expiry or
- * a new address does not hide.
+ * "Not active now". A warning inside shows on the closed line, so an expiry, a
+ * new address or the end of an unused sign-in (EA-20e) does not hide.
  */
 function NotActive({
   testId,
@@ -157,6 +158,7 @@ function NotActive({
 }) {
   const [open, setOpen] = useState(false);
   const count = signInCount(unused);
+  const all = [...quiet.flatMap((c) => c.items), ...unused].flatMap(rowsOf);
   const boxes = quiet.flatMap((c) => c.items.flatMap(rowsOf)).filter(isBox);
   const panel = `${testId}-quiet`;
   return (
@@ -170,6 +172,7 @@ function NotActive({
               {boxes.some((row) => expiryView(row.expires_at, now).color) ? (
                 <Badge tone="warning">Expires soon</Badge>
               ) : null}
+              {all.some((row) => row.unused_end) ? <Badge tone="warning">Ends soon</Badge> : null}
             </span>
             <span className="text-xs font-normal text-muted-foreground">{quietWords(quiet.length, count)}</span>
           </span>

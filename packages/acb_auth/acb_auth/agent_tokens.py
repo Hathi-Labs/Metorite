@@ -851,7 +851,8 @@ async def settle_unused(
 #: a renewal that waited on the lock of the sweep stamps a time before the
 #: notice, and it is a use too. ``works`` says that the tool can still renew.
 _UNUSED_NOTICES_SQL = """
-SELECT c.client_name, c.client_origin, c.idle_notice_at AS noticed_at,
+SELECT CAST(c.id AS TEXT) AS id, c.client_name, c.client_origin,
+       c.idle_notice_at AS noticed_at,
        GREATEST(c.idle_notice_at + CAST(:notice_s AS INTEGER) * interval '1 second',
                 n.limit_at) AS ends_at,
        EXISTS (SELECT 1 FROM agent_token t
@@ -879,7 +880,8 @@ SELECT c.client_name, c.client_origin, c.idle_notice_at AS noticed_at,
 
 async def unused_notices(organization_id: str, member_email: str) -> list[Any]:
     """The member's own sign-ins that end soon (EA-20b), the first end first:
-    ``client_name``, ``client_origin``, ``noticed_at``, ``ends_at`` and ``works``."""
+    ``id``, ``client_name``, ``client_origin``, ``noticed_at``, ``ends_at`` and
+    ``works``."""
     from sqlalchemy import text
 
     member = member_email.strip().lower()
