@@ -92,10 +92,9 @@ class ReplayBc(FakeBc):
         raw_path = request.scope.get("raw_path", b"").decode("latin-1")
         key = _key(raw_path, raw_query)
         mine = self.by_call.get((self.call, key))
-        if mine:  # the last answer stays for a read that comes again
-            found = mine.pop(0) if len(mine) > 1 else mine[0]
-        else:
-            found = self.recorded.get(key)
+        if mine and len(mine) > 1:  # the last answer stays for a read that comes again
+            mine = [mine.pop(0)]
+        found = mine[0] if mine else self.recorded.get(key)
         if found is None:
             return Response(status_code=404)
         body = found["body"]
