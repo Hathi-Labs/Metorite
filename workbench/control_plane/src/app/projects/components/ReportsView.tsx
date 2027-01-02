@@ -53,7 +53,7 @@ import Button from "@/components/ui/Button";
 import Checkbox from "@/components/ui/Checkbox";
 import { CollapsibleSection } from "@/components/ui/Collapsible";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
-import Input from "@/components/ui/Input";
+import Input, { Textarea } from "@/components/ui/Input";
 import { SelectButton } from "@/components/ui/SelectButton";
 import { ProjectSelect } from "./ProjectSelect";
 import { Skeleton, SkeletonRows } from "@/components/ui/Skeleton";
@@ -125,6 +125,7 @@ import {
   hygienePanelData,
   loadPanelData,
   allProjectsPanelData,
+  clientUpdatePanelData,
   dateMovesPanelData,
   milestonePanelData,
   outlookPanelData,
@@ -161,7 +162,10 @@ import {
   deleteShown,
   editTitle,
   errorChip,
+  MAX_CLIENT_TEXT,
   hiddenTeamHint,
+  clientWordsChanged,
+  isClientUpdate,
   homeEmptyLine,
   newBuilderState,
   overviewAsks,
@@ -250,6 +254,7 @@ import {
   WhoDidTheWorkPanel,
 } from "./AnalyticsPanels";
 import { AllProjectsPanel, OpenProjectContext } from "./AllProjectsPanel";
+import { ClientUpdatePanel } from "./ClientUpdatePanel";
 import { DateMovesPanel } from "./DateMovesPanel";
 import { ReportQuestions } from "./ReportQuestions";
 import { MilestoneReportPanel } from "./MilestoneReportPanel";
@@ -503,8 +508,11 @@ export function RenderedBody({
   lead,
   showTitle = true,
   layout = "column",
+  updating = false,
 }: {
   body: RenderedReportBody | PreviewReportBody;
+  /** EM-13e. The body is older than the choices on screen. */
+  updating?: boolean;
   /**
    * The line under the title (§6.5 item 13): "About [subject] ·
    * [scope] · [period]", from `reportHeaderLine`. The caller knows the
@@ -609,6 +617,22 @@ export function RenderedBody({
       </LayoutBoundary>
     </SectionFrame>
   );
+
+  // EM-13e. The client reads this page, so it has its own header and no tile, and
+  // nothing else of the report stands beside it.
+  if (sections.client_update) {
+    return (
+      <div className="max-w-3xl">
+        <LayoutBoundary layout="client_update">
+          <ClientUpdatePanel
+            data={clientUpdatePanelData(sections.client_update)}
+            body={{ ...body, sections: { client_update: clientUpdatePanelData(sections.client_update) } }}
+            updating={updating}
+          />
+        </LayoutBoundary>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3">
@@ -1621,6 +1645,7 @@ export function ReportBuilder({
   onDraft?: (draft: BuilderState) => void;
 }) {
   const inOverview = mode === "reportsOverview";
+  const [confirmLeave, setConfirmLeave] = useState(false);
   // EM-13b. Overview asks for its preview after the flag is known. So a cold load
   // sends one request, and the picture does not push the page down later.
   const flagRead = useCachedResource(inOverview ? FLAG_KEY : null, askPlanFlag);
@@ -1861,6 +1886,8 @@ export function ReportBuilder({
   const chipPreviewError = currentError !== null && errorChip(currentError) !== "other";
   // R5g round 1. Only other choices dim the body. A refresh keeps the key.
   const updating = !prompt && bodyDimmed(live, previewKey);
+  /** EM-13e. Words that a person typed are not gone with one click. */
+  const leave = () => (clientWordsChanged(draft, initial) ? setConfirmLeave(true) : onCancel());
   const sectionNote = subjectSectionNote(state);
   // A new project-only report asks for a project. An edit keeps its scope.
   const onlyProjects = projectOnly(template) && !isEdit;
@@ -1944,7 +1971,7 @@ export function ReportBuilder({
           Delete report
         </Button>
       )}
-      <Button variant="ghost" size="sm" onClick={onCancel}>
+      <Button variant="ghost" size="sm" onClick={leave}>
         Cancel
       </Button>
       <Button
@@ -2101,6 +2128,34 @@ export function ReportBuilder({
       {sectionNote && <p className="text-xs text-muted-foreground">{sectionNote}</p>}
     </>
   );
+  const forClient = isClientUpdate(state);
+  const clientTexts = (
+    <div className="space-y-2">
+      {(
+        [
+          ["clientNote", "Your note", "What happened, in your words"],
+          ["clientAsk", "What you need from them", "One line for each thing"],
+        ] as const
+      ).map(([key, label, placeholder]) => (
+        <label key={key} className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+          <span>{label}</span>
+          <Textarea
+            rows={4}
+            maxLength={MAX_CLIENT_TEXT}
+            value={state[key]}
+            placeholder={placeholder}
+            onChange={(e) => {
+              const value = e.target.value;
+              setState((s) => ({ ...s, [key]: value }));
+            }}
+          />
+        </label>
+      ))}
+      <p className="text-xs text-muted-foreground">
+        Only you write these. Nothing is sent from here: copy the update or download it.
+      </p>
+    </div>
+  );
   const whoShown = chipShown && (!asks || chosen);
   const firstStep = asks ? 2 : 1;
   const controls = (
@@ -2130,8 +2185,15 @@ export function ReportBuilder({
         {timeControl}
       </Step>
 
-      <div className="border-t border-border pt-3">
-      {asks ? (
+      {forClient && (
+        <Step n={firstStep + (whoShown ? 3 : 2)} label="What do you want to tell the client?">
+          {clientTexts}
+        </Step>
+      )}
+
+      {/* EM-13e. The client update stands alone, so it has no parts to choose. */}
+      <div className={forClient ? "hidden" : "border-t border-border pt-3"}>
+      {forClient ? null : asks ? (
         <>
         <CollapsibleSection
           label="Choose the parts yourself"
@@ -2206,6 +2268,7 @@ export function ReportBuilder({
             name: inOverview ? OVERVIEW_NAME : state.name.trim() || NEW_REPORT_NAME,
           },
         }}
+        updating={updating}
         headerLine={headerLine}
         hiddenHint={hiddenHint}
         // §6.6 D. The header row above names the report, so the
@@ -2302,7 +2365,7 @@ export function ReportBuilder({
   return (
     <div className="space-y-3">
       <BuilderHeader
-        onBack={onCancel}
+        onBack={leave}
         title={
           <TitleField
             value={state.name}
@@ -2349,6 +2412,16 @@ export function ReportBuilder({
         </section>
       </div>
 
+      <ConfirmDialog
+        open={confirmLeave}
+        title="Discard what you wrote?"
+        body="Your words to the client are not saved. This cannot be undone."
+        confirmLabel="Discard"
+        cancelLabel="Keep writing"
+        defaultFocus="cancel"
+        onConfirm={onCancel}
+        onCancel={() => setConfirmLeave(false)}
+      />
       {editing && (
         <ConfirmDialog
           open={confirmDelete}
@@ -3332,7 +3405,10 @@ export default function ReportsView({
                   again on the click, so the file carries the numbers of that
                   moment. WS-27bn R2: Home returns to the Reports home. */}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <ReportFileButtons reportId={selected} />
+                <ReportFileButtons
+                  reportId={selected}
+                  shown={body.sections.client_update ? body : undefined}
+                />
                 {selectedRow && (
                   <ReportActions
                     row={selectedRow}

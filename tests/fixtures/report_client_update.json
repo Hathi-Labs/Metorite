@@ -1,0 +1,42 @@
+{
+  "report": {
+    "id": "5f0c7a52-3b1e-4d5e-9a53-0a1f6f1f7e13",
+    "project_id": "7b0c7a52-3b1e-4d5e-9a53-0a1f6f1f7e13",
+    "name": "Client update: Clinic fit-out",
+    "scope": "node",
+    "config": {
+      "weeks": 2,
+      "skip_current_week": false,
+      "include_subtree": true,
+      "sections": ["client_update"],
+      "template": "stakeholder_update",
+      "client_note": "The plan is approved.\nThe walls start on Monday.",
+      "client_ask": "Confirm the paint colours by Friday."
+    },
+    "created_by": "asha@example.test",
+    "created_at": "2026-12-16T08:00:00Z"
+  },
+  "period_start": "2026-12-07",
+  "period_end": "2026-12-20",
+  "sections": {
+    "client_update": {
+      "project": "Clinic fit-out",
+      "period": "7 to 20 Dec",
+      "answer": "“Design” is done. “Permit” was planned for 14 Dec and is not done yet. Next is “Opening”, planned for 15 Feb 2027.",
+      "done": { "rows": [{ "title": "Design", "when": "9 Dec" }], "lines": [] },
+      "next": {
+        "rows": [
+          { "title": "Permit", "when": "Planned for 14 Dec, not done yet" },
+          { "title": "Opening", "when": "15 Feb 2027" }
+        ],
+        "lines": []
+      },
+      "note": "The plan is approved.\nThe walls start on Monday.",
+      "ask": "Confirm the paint colours by Friday.",
+      "for_you": [
+        "The date of “Opening” moved, 29 Jan 2027 to 15 Feb 2027. The update shows only the new date.",
+        "“Opening” is at risk. The update does not say so."
+      ]
+    }
+  }
+}

@@ -38,7 +38,7 @@ describe("(4) one sentence for each section", () => {
     for (const [key, hint] of Object.entries(PANEL_HINTS)) {
       if (key === "finished") continue;
       // EM-13: the sections of the plan open with the answer, so they have no hint line.
-      if (PLAN_KEYS.includes(key)) continue;
+      if (PLAN_KEYS.includes(key) || key === "client_update") continue;
       expect(panels).toContain(`PANEL_HINTS.${key}`);
       expect(panels).not.toContain(`"${hint}"`);
     }

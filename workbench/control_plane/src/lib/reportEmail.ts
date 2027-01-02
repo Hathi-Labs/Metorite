@@ -26,7 +26,7 @@ import { shortDate } from "@/app/projects/lib/outlook";
 import { personDisplayName } from "@/lib/personName";
 import { CAPACITY_HR_HINT, CONFLICTS_HR_HINT, REBALANCE_HR_HINT } from "@/app/projects/lib/hrHints";
 import { asOfDay, periodFree, sectionName } from "@/app/projects/lib/reportBuilder";
-import { clearNote } from "@/app/projects/lib/sectionEmpty";
+import { SECTION_CLEAR_LINES, clearNote } from "@/app/projects/lib/sectionEmpty";
 import { answerLine, waitingLists } from "@/app/projects/lib/waiting";
 import {
   longLines,
@@ -143,6 +143,30 @@ export interface DateMovesWords {
   };
 }
 
+/**
+ * EM-13e. What a client may read, the section `client_update`.
+ *
+ * ⚠️ This type is a fence. The server also sends `for_you`, the lines that only
+ * the author may read. It is not named here, so no layout can print it.
+ */
+export interface ClientUpdateWords {
+  /** The name of the project. */
+  project: string;
+  answer: string;
+  done: ClientUpdateList;
+  next: ClientUpdateList;
+  /** What a person wrote for the client. */
+  note: string;
+  /** What the client must do, also from a person. */
+  ask: string;
+}
+
+interface ClientUpdateList {
+  /** `when` is "3 Dec", "Planned for 5 Jan, not done yet" or "". */
+  rows: { title: string; when: string }[];
+  lines: string[];
+}
+
 /** EM-13b. The words of the report section `all_projects`, all from the server. */
 export interface AllProjectsWords {
   /** The projects that have a milestone. Null when there are too many milestones to read. */
@@ -172,6 +196,8 @@ export interface RenderedReport {
     date_moves?: DateMovesWords;
     /** EM-13a. Opt-in, for one project: the answer, then the plan. */
     milestones?: MilestoneReportWords;
+    /** EM-13e. What a client may read. It stands alone in a report. */
+    client_update?: ClientUpdateWords;
     finished?: {
       projects: { name: string; completed: number; cancelled: number }[];
       total_completed: number;
@@ -691,6 +717,53 @@ function dateMovesParts(back: DateMovesWords, maxRows: number): ReportPart[] {
   ];
 }
 
+/** EM-13e. The names of the parts of `client_update`. The client reads them. */
+export const CLIENT_UPDATE_PARTS = {
+  note: "A note from us",
+  done: "Done",
+  next: "Coming next",
+  ask: "What we need from you",
+} as const;
+
+/** The lines of a text that a person wrote, with no blank one. */
+function written(text: string): string[] {
+  return text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+}
+
+/** EM-13e. The client update: the answer, the note, the two lists and the ask. */
+function clientUpdateParts(update: ClientUpdateWords): ReportPart[] {
+  const list = (lead: string, { rows, lines }: ClientUpdateList): ReportPart[] =>
+    rows.length === 0
+      ? []
+      : [
+          {
+            head: { lead, strong: true },
+            items: rows.map((r) => (r.when ? `${r.title}: ${r.when}` : r.title)),
+            notes: lines,
+          },
+        ];
+  const text = (lead: string, value: string): ReportPart[] => {
+    const notes = written(value);
+    return notes.length === 0 ? [] : [{ head: { lead, strong: true }, items: [], notes }];
+  };
+  const parts = [
+    ...(update.answer ? [{ head: { lead: update.answer, strong: true }, items: [], notes: [] }] : []),
+    ...text(CLIENT_UPDATE_PARTS.note, update.note),
+    ...list(CLIENT_UPDATE_PARTS.done, update.done),
+    ...list(CLIENT_UPDATE_PARTS.next, update.next),
+    ...text(CLIENT_UPDATE_PARTS.ask, update.ask),
+  ];
+  return parts.length > 0
+    ? parts
+    : [
+        {
+          head: { lead: sectionName("client_update"), strong: true },
+          items: [],
+          notes: [SECTION_CLEAR_LINES.client_update],
+        },
+      ];
+}
+
 /**
  * The words of one rendered report, in order. It formats and never computes:
  * every number is the render route's.
@@ -711,6 +784,17 @@ export function reportLayout(
 ): ReportLayout {
   const { report, sections } = rendered;
   const parts: ReportPart[] = [];
+
+  if (sections.client_update) {
+    // ⚠️ EM-13e. A client reads this page. So no other section joins it, also
+    // when a body holds one, and the scope is the name of the project.
+    return {
+      title: report.name,
+      period: periodLabel(rendered.period_start, rendered.period_end),
+      scope: sections.client_update.project,
+      parts: clientUpdateParts(sections.client_update),
+    };
+  }
 
   if (sections.all_projects) parts.push(...allProjectsParts(sections.all_projects, maxRows));
   if (sections.milestones) parts.push(...milestoneParts(sections.milestones, maxRows));
@@ -1253,7 +1337,7 @@ export function renderAsOf(rendered: RenderedReport, now: Date = new Date()): st
 }
 
 function textOf(layout: ReportLayout): string {
-  const lines: string[] = [layout.title, layout.period, layout.scope, ""];
+  const lines: string[] = [layout.title, layout.period, ...(layout.scope ? [layout.scope] : []), ""];
   for (const part of layout.parts) {
     lines.push(
       part.head.lead + (part.head.extra ? ` (${part.head.extra})` : ""),
@@ -1268,7 +1352,7 @@ function textOf(layout: ReportLayout): string {
 function htmlOf(layout: ReportLayout): string {
   const blocks: string[] = [
     `<h2>${escapeHtml(layout.title)}</h2>`,
-    `<p>${escapeHtml(layout.period)} · ${escapeHtml(layout.scope)}</p>`,
+    `<p>${[layout.period, layout.scope].filter(Boolean).map(escapeHtml).join(" · ")}</p>`,
   ];
   for (const part of layout.parts) {
     const lead = escapeHtml(part.head.lead);
@@ -1301,7 +1385,7 @@ function markdownOf(layout: ReportLayout): string {
   const out: string[] = [
     `# ${escapeMarkdown(layout.title)}`,
     "",
-    `${escapeMarkdown(layout.period)} · ${escapeMarkdown(layout.scope)}`,
+    [layout.period, layout.scope].filter(Boolean).map(escapeMarkdown).join(" · "),
   ];
   for (const part of layout.parts) {
     const lead = escapeMarkdown(part.head.lead);
@@ -1335,6 +1419,11 @@ export function reportEmail(
     text: textOf(layout),
     html: htmlOf(layout),
   };
+}
+
+/** EM-13e. One rendered report as plain text, with each row, for "Copy text". */
+export function reportText(rendered: RenderedReport): string {
+  return textOf(reportLayout(rendered, Infinity));
 }
 
 /** A file name no file system refuses: no slash, colon, quote or control. */
@@ -1389,6 +1478,11 @@ export async function sendReportEmail(
       "Report email is not armed on this deployment " +
         "(PROJECT_REPORT_EMAIL_ENABLED). Arming it is an owner decision.",
     );
+  }
+  if (opts.rendered.sections.client_update) {
+    // EM-13e. A person copies a client update and sends it. The server refuses
+    // its schedule too.
+    throw new Error("A client update is never sent from here.");
   }
   const { subject, text, html } = reportEmail(opts.rendered);
   await send({

@@ -77,6 +77,18 @@ from gateway.routes.projects.analytics_all_projects import (
     all_projects_body,
 )
 from gateway.routes.projects.analytics_capacity import capacity_body
+from gateway.routes.projects.analytics_client_update import (
+    ALONE_REASON,
+    NO_SCHEDULE_REASON,
+    client_update_body,
+    config_texts,
+)
+from gateway.routes.projects.analytics_client_update import (
+    SECTION as CLIENT_UPDATE,
+)
+from gateway.routes.projects.analytics_client_update import (
+    TEMPLATE as CLIENT_TEMPLATE,
+)
 from gateway.routes.projects.analytics_conflicts import conflicts_body
 from gateway.routes.projects.analytics_date_moves import (
     SECTION as DATE_MOVES,
@@ -170,10 +182,12 @@ from sqlalchemy import text
 #: EM-13a adds `milestones` FIRST: it opens with the answer of the report. It
 #: lives behind ``PROJECTS_PLAN_VIEW_ORGS`` (:func:`known_sections`). EM-13b adds
 #: `all_projects` before it, behind the same flag: each project on one picture.
-#: EM-13d adds `date_moves` after it: how the milestone dates moved.
+#: EM-13d adds `date_moves` after it: how the milestone dates moved. EM-13e adds
+#: `client_update` LAST. It can leave the company, so it stands alone in a report.
 SECTIONS: tuple[str, ...] = (
     "all_projects", "milestones", "date_moves", "finished", "throughput", "outlook", "load",
     "capacity", "pulse", "stuck", "waiting", "agent_runs", "quality", "hygiene", "conflicts", "rebalance",
+    "client_update",
 )
 
 #: The sections a definition with no `sections` key renders.
@@ -187,7 +201,8 @@ DEFAULT_SECTIONS: tuple[str, ...] = ("finished", "throughput", "load", "stuck")
 
 
 #: The sections that need ``PROJECTS_PLAN_VIEW_ORGS``.
-PLAN_SECTIONS: frozenset[str] = frozenset({ALL_PROJECTS, MILESTONES, DATE_MOVES})
+PLAN_SECTIONS: frozenset[str] = frozenset(
+    {ALL_PROJECTS, MILESTONES, DATE_MOVES, CLIENT_UPDATE})
 
 
 def known_sections(organization_id: str | None) -> tuple[str, ...]:
@@ -324,12 +339,16 @@ TEMPLATES: dict[str, dict[str, Any]] = {
             ("team", "org"),
             "The outlook section, and a forward period",
         ),
-        _coming(
-            "stakeholder_update", "Stakeholder update",
-            "A short project summary to send outside the team",
-            ("project",),
-            "The outlook section, and a body with no per-person rows",
-        ),
+        {
+            # WS-39 EM-13e. Safe to send outside the company, so its one section
+            # names no person and no task. It sends nothing. While the plan view
+            # is off, the card is coming soon, as the one of "All projects" is.
+            "key": "stakeholder_update", "name": "Client update",
+            "question": "What can I tell the client?",
+            "scope_kinds": ["project"], "available": True,
+            "sections": ["client_update"],
+            "weeks": 2, "skip_current_week": False,
+        },
         {
             # WS-39 EM-13b. The picture of the Overview as a report. The section
             # reads the state now, so one week with the current week kept says
@@ -439,6 +458,8 @@ def normalise_report_config(
             )
         # Declared order, de-duplicated. See SECTIONS.
         config["sections"] = [s for s in SECTIONS if s in set(asked)]
+        if CLIENT_UPDATE in asked and len(config["sections"]) > 1:
+            raise HTTPException(status_code=422, detail=ALONE_REASON)
 
     if "weeks" in raw:
         try:
@@ -470,6 +491,10 @@ def normalise_report_config(
     config.update(_config_subject(raw, config["sections"]))
 
     config.update(_config_template(raw, config.get("subject")))
+    # EM-13e. What a person wrote for the client. An absent text adds no key, and a
+    # report of another kind keeps none.
+    if CLIENT_UPDATE in config["sections"]:
+        config.update(config_texts(raw))
 
     return config
 
@@ -805,13 +830,14 @@ async def list_report_templates(
     plan. A saved report keeps the sections that it holds, and the render puts
     the four sections of ``TEMPLATES`` in place of the plan for a project with
     no milestone. EM-13b: with the flag off, "All projects" is coming soon,
-    because a new report could not hold its one section. EM-13d: "Look back" too.
+    because a new report could not hold its one section. EM-13d: "Look back" too,
+    and EM-13e: "Client update".
     """
     templates = copy.deepcopy(TEMPLATES)
     if plan_view_allowed(getattr(user, "organization_id", None)):
         templates[STATUS_TEMPLATE]["sections"] = [MILESTONES]
     else:
-        for key in (ALL_PROJECTS_TEMPLATE, LOOK_BACK_TEMPLATE):
+        for key in (ALL_PROJECTS_TEMPLATE, LOOK_BACK_TEMPLATE, CLIENT_TEMPLATE):
             card = templates[key]
             templates[key] = _coming(
                 card["key"], card["name"], card["question"],
@@ -933,6 +959,9 @@ async def update_report(
             await require_subject(
                 db, user, vis, values["config"].get("subject"),
             )
+            # EM-13e. A schedule that is on would send the client update.
+            if stored.enabled and CLIENT_UPDATE in values["config"]["sections"]:
+                raise HTTPException(status_code=422, detail=NO_SCHEDULE_REASON)
         if not values:
             raise HTTPException(
                 status_code=422, detail="Nothing to change.",
@@ -1058,7 +1087,9 @@ async def render_body(  # noqa: C901 - one branch for each section, which the lo
         # stands, and a report of such a section alone draws the classic ones.
         asked = [s for s in asked if s not in plan_only] or list(
             TEMPLATES[STATUS_TEMPLATE]["sections"])
-    if {MILESTONES, DATE_MOVES} & set(asked):
+    # EM-13e. `client_update` stays with the flag off, and says nothing of the plan.
+    # The classic parts name people, so they never stand in for it.
+    if {MILESTONES, DATE_MOVES, CLIENT_UPDATE} & set(asked):
         plan = await load_plan(
             db, vis, project_id, bool(config["include_subtree"]),
         )
@@ -1081,6 +1112,12 @@ async def render_body(  # noqa: C901 - one branch for each section, which the lo
             sections[name] = await date_moves_body(
                 db, vis, plan, project_id=project_id, weeks=int(config["weeks"]),
                 period=(window.period_start, window.period_end), skip_current_week=skip,
+            )
+        elif name == "client_update":
+            sections[name] = await client_update_body(
+                db, vis, plan, project_id=project_id, weeks=int(config["weeks"]),
+                period=(window.period_start, window.period_end), skip_current_week=skip,
+                note=config.get("client_note", ""), ask=config.get("client_ask", ""),
             )
         elif name == "milestones":
             sections[name] = await milestones_body(
@@ -1702,9 +1739,11 @@ async def set_schedule(
 
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
-        await _visible_report(db, vis, report_id, user, refusal=CHANGE_REFUSED)
+        row = await _visible_report(db, vis, report_id, user, refusal=CHANGE_REFUSED)
 
         if enabled:
+            if CLIENT_UPDATE in normalise_report_config(row.config)["sections"]:
+                raise HTTPException(status_code=422, detail=NO_SCHEDULE_REASON)
             count = int((await db.execute(
                 text(
                     "SELECT count(*) FROM pm_report_recipients"

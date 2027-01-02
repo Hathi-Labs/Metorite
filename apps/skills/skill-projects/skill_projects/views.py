@@ -33,7 +33,7 @@ from typing import Any
 from acb_common.paging import paged
 
 from skill_projects.client import GatewayRefusal, data, get, post, request, uuid_of
-from skill_projects.milestone_report import PLAN_SECTIONS, plan_tables, table_lines
+from skill_projects.milestone_report import FOR_YOU, PLAN_SECTIONS, plan_tables, table_lines
 from skill_projects.priority import change_view, level_label
 from skill_projects.reads import (
     _MISSING,
@@ -359,6 +359,12 @@ REPORT_CARD_SECTIONS: dict[str, dict[str, Any]] = {
             ("due_words", "Date"), ("change", "Change"),
         ],
     },
+    # EM-13e. What a client may read. `plan_tables` draws its tables. No tile: a
+    # client gets no count.
+    "client_update": {
+        "title": "Client update", "stats": [], "rows": "next.rows",
+        "columns": [("title", "Milestone"), ("when", "When")],
+    },
     "finished": {
         "title": "What we finished",
         "stats": [("total_completed", "Finished"), ("total_cancelled", "Cancelled")],
@@ -651,7 +657,8 @@ def _card_tables(
     name: str, section: dict[str, Any], table: dict[str, Any] | None, rows_max: int,
 ) -> list[dict[str, Any]]:
     """The tables of a section: five for the plan (EM-13a), two for all projects
-    (EM-13b), three for the look back (EM-13d), else its one."""
+    (EM-13b), three for the look back (EM-13d), the
+    parts of the client update (EM-13e), else its one."""
     if name in PLAN_SECTIONS:
         return plan_tables(section, rows_max, name)
     return [table] if table else []
@@ -943,6 +950,9 @@ def _report_spec(payload: dict[str, Any]) -> dict[str, Any]:
             # EM-13a. One part for each table, the answer first. The answer
             # holds names, so it stays in a cell.
             for i, one in enumerate(_card_tables(name, section, card_table, _ALL_ROWS)):
+                if one["title"] == FOR_YOU:
+                    # EM-13e. A kept report is a document that somebody can send.
+                    continue
                 table, notes, cut = _report_table(name, section, one)
                 parts.append({"heading": one["title"], "facts": "" if i else facts,
                               "cut": cut, "note": " ".join(notes), "visual": table})
@@ -964,7 +974,9 @@ def _report_spec(payload: dict[str, Any]) -> dict[str, Any]:
     spec: dict[str, Any] = {
         "title": (_plain(report.get("name")) or "Report")[:120],
         "period": period,
-        "summary": f"This report covers {period}. The Reports app computed each number.",
+        # EM-13e. A client can read this line of a client update.
+        "summary": f"This update covers {period}." if "client_update" in (payload.get("sections") or {})
+        else f"This report covers {period}. The Reports app computed each number.",
         "sections": sections,
         "sources": [f"Projects Reports, {period}"],
     }

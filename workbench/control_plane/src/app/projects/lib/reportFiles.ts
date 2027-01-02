@@ -77,6 +77,16 @@ const DEFAULT_DEPS: ReportFileDeps = {
   save: saveBlob,
 };
 
+/**
+ * The calls for a file. With *shown*, the file is the page that the member reads.
+ *
+ * A client update leaves the company (EM-13e). A new render could hold a title that
+ * a colleague wrote one minute ago, and the author would send it unread.
+ */
+export function fileDeps(shown?: RenderedReport): ReportFileDeps {
+  return shown ? { ...DEFAULT_DEPS, render: async () => shown } : DEFAULT_DEPS;
+}
+
 /** Where the PDF is made. The Next proxy adds the session. */
 export function pdfEndpoint(filename: string): string {
   return `/api/documents/pdf?filename=${encodeURIComponent(filename)}`;
@@ -98,7 +108,7 @@ async function refusal(res: Response): Promise<string> {
  * Render one saved report and hand it to the browser as a file.
  *
  * ⚠️ It renders NOW, every time. A file made from a cached render would carry
- * yesterday's numbers under today's name.
+ * yesterday's numbers under today's name. The one exception is `fileDeps`.
  */
 export async function downloadReportFile(
   reportId: string,

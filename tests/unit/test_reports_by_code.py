@@ -496,7 +496,8 @@ def test_a_report_of_every_section_keeps_to_twelve_visuals() -> None:
         "period_end": "2026-10-11",
         "sections": {name: {"total": 3, "projects": rows, "series": rows, "people": rows,
                             "overdue": rows, "rows": rows, "at_risk": rows}
-                     for name in rep.SECTIONS},
+                     # EM-13e. A client update stands alone, so it joins no report.
+                     for name in rep.SECTIONS if name != "client_update"},
     }
     # EM-13a. The real section draws five tables, the most of any section.
     fixture = Path(__file__).resolve().parents[1] / "fixtures" / "report_milestones.json"

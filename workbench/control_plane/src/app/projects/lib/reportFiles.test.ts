@@ -140,8 +140,8 @@ describe("the two surfaces", () => {
   });
 
   it("the Reports app draws the same buttons for the selected report", () => {
-    expect(read("../components/ReportsView.tsx")).toContain(
-      "<ReportFileButtons reportId={selected} />",
+    expect(read("../components/ReportsView.tsx")).toMatch(
+      /<ReportFileButtons\s+reportId=\{selected\}/,
     );
   });
 

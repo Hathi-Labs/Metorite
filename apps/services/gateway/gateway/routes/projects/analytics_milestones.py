@@ -536,6 +536,41 @@ def _met_words(on: date, due: date | None, today: date) -> str:
     return f"{day_words(on, today)}, {how}"
 
 
+async def met_between(
+    db: Any, vis: Any, plan: dict[str, Any], states: dict[str, Any],
+    start: datetime, end: datetime,
+) -> dict[str, datetime | None]:
+    """The milestones that were met from *start* to *end*, each with its time.
+
+    One that a person closed was met then. One that no person closed was met with
+    its last closed task, and its time is ``None`` when the reader cannot see it."""
+    out: dict[str, datetime | None] = {
+        i: row.completed_at for i, row in plan.items()
+        if row.category in rollup.CLOSED_CATEGORIES and row.completed_at is not None
+        and start <= row.completed_at <= end}
+    ends = await rollup.last_closed(db, vis, [
+        i for i, row in plan.items()
+        if (states[i] or {}).get("code") == "met"
+        and row.category not in rollup.CLOSED_CATEGORIES], start, end)
+    return out | {i: e.completed_at for i, e in ends.items() if e.in_period}
+
+
+async def read_moves(
+    db: Any, ids: list[str], weeks: int, skip_current_week: bool, zone: Any,
+) -> tuple[dict[str, tuple[date | None, list[Move], list[Move]]], bool]:
+    """:func:`moves_of` for each id, and True when a date has more than
+    :data:`MAX_CHANGES` changes. Such a date has no move here."""
+    start, end = _window(skip_current_week)
+    timeline: dict[str, list[Any]] = {}
+    for row in (await db.execute(
+        text(_CHANGES_SQL.format(start=start, end=end)),
+        {"ids": ids, "weeks": weeks, "cap": MAX_CHANGES + 1},
+    )).fetchall():
+        timeline.setdefault(str(row.task_id), []).append(row)
+    many = {i for i, rows in timeline.items() if len(rows) > MAX_CHANGES}
+    return {i: moves_of([] if i in many else timeline.get(i, []), zone) for i in ids}, bool(many)
+
+
 async def _changed(
     db: Any, vis: Any, facts: _Facts, period: tuple[date, date],
 ) -> dict[str, Any]:
@@ -554,16 +589,9 @@ async def _changed(
     met: list[dict[str, Any]] = []
     moved: list[dict[str, Any]] = []
     hidden = 0
-    ends = await rollup.last_closed(db, vis, [
-        i for i, row in facts.plan.items()
-        if (facts.states[i] or {}).get("code") == "met"
-        and row.category not in rollup.CLOSED_CATEGORIES], start, end)
+    ends = await met_between(db, vis, facts.plan, facts.states, start, end)
     for i, row in facts.plan.items():
-        closed = (row.category in rollup.CLOSED_CATEGORIES and row.completed_at is not None
-                  and start <= row.completed_at <= end)
-        at = row.completed_at if closed else None
-        if i in ends and ends[i].in_period:
-            closed, at = True, ends[i].completed_at
+        closed, at = i in ends, ends.get(i)
         recent = facts.moves[i][2]
         if not row.seen:
             hidden += bool(closed or (recent and recent[0].old != recent[-1].new))
@@ -605,21 +633,12 @@ async def milestones_body(
     today = rollup._today(zone)
     states = await rollup.milestone_states(db, vis, list(plan))
     progress = await rollup.epic_progress(db, vis, seen)
-    start, end = _window(skip_current_week)
-    timeline: dict[str, list[Any]] = {}
-    for row in (await db.execute(
-        text(_CHANGES_SQL.format(start=start, end=end)),
-        {"ids": list(plan), "weeks": params["weeks"], "cap": MAX_CHANGES + 1},
-    )).fetchall():
-        timeline.setdefault(str(row.task_id), []).append(row)
-    many = [i for i, rows in timeline.items() if len(rows) > MAX_CHANGES]
-    for i in many:
-        del timeline[i]
+    moves, cut = await read_moves(
+        db, list(plan), params["weeks"], skip_current_week, zone)
     facts = _Facts(
         plan=plan, states=states, today=today, zone=zone,
         days={i: day_of(zone, r.due_at) if r.due_at else None for i, r in plan.items()},
-        moves={i: moves_of(timeline.get(i, []), zone) for i in plan},
-        cut=bool(many),
+        moves=moves, cut=cut,
     )
     marks = {i: Mark(r.title, (states[i] or {}).get("code"), facts.days[i], bool(r.seen))
              for i, r in plan.items()}
@@ -672,9 +691,11 @@ __all__ = [
     "answer_of",
     "last_of",
     "load_plan",
+    "met_between",
     "milestones_body",
     "move_words",
     "moves_of",
+    "read_moves",
     "stand_in",
     "summary_of",
 ]

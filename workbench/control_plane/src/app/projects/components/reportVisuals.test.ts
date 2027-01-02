@@ -517,7 +517,8 @@ const QUALITY: NonNullable<Sections["quality"]> = {
  */
 // EM-13a: `milestones` is a reply of the render route. Its parts have their own
 // headings, and `milestoneReport.test.ts` reads each part.
-type Visual = Sections;
+// EM-13e: a client update stands alone and has no panel. `clientUpdate.test.ts` reads it.
+type Visual = Omit<Sections, "client_update">;
 const PLAN = (
   JSON.parse(
     readFileSync(resolve(process.cwd(), "../../tests/fixtures/report_milestones.json"), "utf-8"),

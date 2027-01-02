@@ -16,13 +16,23 @@ import { useState } from "react";
 
 import Button from "@/components/ui/Button";
 
+import type { RenderedReport } from "@/lib/reportEmail";
+
 import {
   type ReportFileFormat,
   downloadReportFile,
+  fileDeps,
   reportFileActions,
 } from "../lib/reportFiles";
 
-export function ReportFileButtons({ reportId }: { reportId: unknown }) {
+export function ReportFileButtons({
+  reportId,
+  shown,
+}: {
+  reportId: unknown;
+  /** EM-13e. The body on the screen, for a report that the file must match. */
+  shown?: RenderedReport;
+}) {
   const [busy, setBusy] = useState<ReportFileFormat | null>(null);
   const [error, setError] = useState<string | null>(null);
   const actions = reportFileActions(reportId);
@@ -32,7 +42,7 @@ export function ReportFileButtons({ reportId }: { reportId: unknown }) {
     setBusy(format);
     setError(null);
     try {
-      await downloadReportFile(reportId as string, format);
+      await downloadReportFile(reportId as string, format, fileDeps(shown));
     } catch (e) {
       setError(e instanceof Error ? e.message : "That file could not be made.");
     } finally {

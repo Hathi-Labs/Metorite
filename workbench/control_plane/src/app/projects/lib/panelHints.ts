@@ -33,6 +33,7 @@ export const PANEL_HINTS: Readonly<Record<string, string>> = {
   all_projects: "Each project on one date picture, the worst first.",
   milestones: "What is late, the plan, and what holds it up.",
   date_moves: "How each milestone date moved, and when.",
+  client_update: "What a client may read. It names no person and no task.",
   finished: `${FINISHED_HINT_LEAD}, in the period.`,
   throughput: "Weekly finishes, and the time they took.",
   outlook: "When the open work should finish.",

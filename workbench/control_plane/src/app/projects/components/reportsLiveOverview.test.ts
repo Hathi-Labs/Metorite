@@ -134,7 +134,11 @@ describe("R5g rule 1: the grid reads the order RenderedBody draws", () => {
     expect(VIEW.indexOf("{grid ? null : allProjects}", from)).toBeLessThan(
       VIEW.indexOf("{sections.milestones &&", from)
     );
-    expect(["all_projects", ...drawn]).toEqual([...BODY_ORDER]);
+    // EM-13e. The client update stands alone, so it returns before the cells.
+    expect(VIEW.indexOf("if (sections.client_update) {", from)).toBeLessThan(
+      VIEW.indexOf("{sections.milestones &&", from)
+    );
+    expect(["all_projects", ...drawn, "client_update"]).toEqual([...BODY_ORDER]);
   });
 });
 

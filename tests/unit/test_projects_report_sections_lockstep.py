@@ -270,8 +270,10 @@ def test_the_builder_knows_which_sections_ignore_the_period() -> None:
     # WS-27bn RA-3: `waiting` reads it for the answer time.
     # WS-39 EM-13a: `milestones` reads it for the changes and the effort.
     # EM-13d: `date_moves` is the moves of the period.
+    # EM-13e: `client_update` says what was done in the period.
     assert [s for s in reports.SECTIONS if s not in free] == [
         "milestones", "date_moves", "finished", "throughput", "waiting",
+        "client_update",
     ]
 
 
@@ -368,7 +370,7 @@ def test_project_status_is_live_in_sections_order() -> None:
 #: and EM-13d makes T12 `retrospective` live.
 LIVE_TEMPLATES = [
     "team_pulse", "my_day", "weekly_delivery", "project_status",
-    "one_on_one", "portfolio_health", "retrospective", "data_hygiene",
+    "one_on_one", "stakeholder_update", "portfolio_health", "retrospective", "data_hygiene",
 ]
 
 

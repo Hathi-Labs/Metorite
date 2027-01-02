@@ -47,7 +47,9 @@ _needs_db = pytest.mark.skipif(
     ),
 )
 
-EVERY_SECTION = list(rep.SECTIONS)
+# EM-13e. A client update stands alone, so it joins no other section. Its own files
+# hold its render and its preview.
+EVERY_SECTION = [s for s in rep.SECTIONS if s != "client_update"]
 
 
 # ── Hermetic: the shape of the seam ─────────────────────────────────────────
