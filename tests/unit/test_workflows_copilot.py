@@ -290,3 +290,28 @@ def test_apply_round_flags_unknown_agent_and_graph_issues(fake_db) -> None:
     )
     assert any("unknown_agent" in p for p in out["_problems"])
     assert any(i["code"] == "unknown_agent" for i in out["_issues"])
+
+
+_GOOD = _copilot_graph({"module_name": "clean_rows"})
+
+
+@pytest.mark.parametrize("graph", [
+    {**_GOOD, "nodes": 5}, {**_GOOD, "nodes": True}, {**_GOOD, "nodes": "start"},
+    {**_GOOD, "nodes": {"a": 1}}, {**_GOOD, "nodes": None}, {**_GOOD, "edges": 5},
+    {**_GOOD, "edges": None}, {"nodes": []}, {}, 7, [1],
+])
+def test_a_graph_with_no_lists_is_a_bad_answer(fake_db, graph: Any) -> None:
+    """Task 6825: a number in ``nodes`` raised a TypeError, and the member saw a 500.
+    Mutation: the check reads only the type of the graph -> the first two cases raise."""
+    result = {"reply": "done", "graph": graph, "_model": "stub"}
+    out, created = asyncio.run(_apply_round(result, "wf-1", "x", "maker@co.test"))
+    assert out["_problems"] == ["graph must be an object with nodes[] and edges[]"]
+    assert out["graph"] is None and created == {}
+
+
+@pytest.mark.parametrize("module", ["clean_rows", 5, None, ["x"]])
+def test_a_module_that_is_no_object_is_a_bad_answer(fake_db, module: Any) -> None:
+    result = {"reply": "done", "graph": None, "new_modules": [module], "_model": "stub"}
+    out, _created = asyncio.run(_apply_round(result, "wf-1", "x", "maker@co.test"))
+    assert out["_problems"] == ["a new_modules entry has no name"]
+    assert fake_db == {}
