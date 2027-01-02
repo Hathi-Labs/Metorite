@@ -242,7 +242,8 @@ def _records(world: Any, pid: str) -> int:
 def _footprint(world: Any, pid: str, oids: list[str], installs: list[str]) -> dict[str, int]:
     """The rows of each table that the delete must take, by the ids of before."""
     by_app = ("apps", "app_versions", "package_install", "app_pins", "app_grants",
-              "app_tool_grants", "app_data", "app_files")
+              "app_tool_grants", "app_data", "app_files", "studio_draft_revisions",
+              "studio_draft_blobs")
     out: dict[str, int] = {}
     with world.p.admin_engine.connect() as c:
         for table in by_app:
@@ -452,6 +453,10 @@ def test_r8_every_row_of_the_package_goes_and_the_audit_rows_stay(world) -> None
             for amount in (3, 4):
                 await objects_store.create_record(
                     db, ANA, line.id, {"order_ref": {"id": made.id}, "amount": amount}, package_id=pid, viewer=_VIEWER)
+            # STU-CAP-3: one file text of the draft history.
+            await db.execute(text("INSERT INTO studio_draft_blobs (app_id, sha256, body) "
+                                  "VALUES (CAST(:p AS uuid), :s, 'x')"),
+                             {"p": pid, "s": "a" * 64})
         other = await _live(world.a, ANA, _manifest(_mid("keep")))
         return pid, other
 

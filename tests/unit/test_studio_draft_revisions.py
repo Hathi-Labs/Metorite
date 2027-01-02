@@ -22,6 +22,8 @@ e. The server sets the author. A bad kind, a false Mira and a bad message
    are refused before the database.
 f. The caps of the store equal the CHECKs of the migration, and the migration
    is expand-only with FORCE RLS.
+g. STU-CAP-3: the path of the marker is not legal, the flag is off by default,
+   and the refusal of a damaged revision is plain words.
 """
 
 from __future__ import annotations
@@ -40,8 +42,10 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from acb_common import get_settings, studio_flags
 from acb_common.studio_manifest import manifest_hash
-from gateway.studio import objects_store
+from acb_common.studio_paths import StudioPathError, check_file_paths
+from gateway.studio import objects_store, revision_files
 from gateway.studio import packages_store as store
 
 from tests.unit import _r8_lists as r8_lists
@@ -771,3 +775,88 @@ def test_the_store_binds_each_module_constant_once():
                     twice.append(f"{name} at lines {seen[name]} and {node.lineno}")
                 seen.setdefault(name, node.lineno)
     assert not twice, "a module constant is bound twice: " + "; ".join(twice)
+
+
+# ── g. STU-CAP-3: each file text one time ──────────────────────────────────
+
+_BLOBS_MIGRATION = next(
+    p for p in (_ROOT / "infra" / "postgres").glob("*.sql")
+    if "CREATE TABLE IF NOT EXISTS studio_draft_blobs" in p.read_text(encoding="utf-8"))
+
+
+def test_the_path_of_the_marker_is_never_a_legal_file_path() -> None:
+    """⚠️ R6 safety. Old code takes the marker for a file, and only this rule stops its undo.
+    Mutation: let ``check_file_paths`` take ``#stored-apart`` -> red."""
+    assert revision_files.MARKER == {"#stored-apart": "1"}
+    with pytest.raises(StudioPathError):
+        check_file_paths(revision_files.MARKER)
+    # The rule refuses it for more than one reason, beside legal files too.
+    with pytest.raises(StudioPathError):
+        check_file_paths({"#stored-apart.ts": "1"})
+    with pytest.raises(StudioPathError):
+        check_file_paths({**APP, **revision_files.MARKER})
+
+
+def test_the_blobs_migration_is_expand_only_and_holds_the_marker() -> None:
+    sql = _BLOBS_MIGRATION.read_text(encoding="utf-8")
+    body = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
+    assert "ADD COLUMN IF NOT EXISTS files_map JSONB NULL;" in body
+    assert f"files IS NOT DISTINCT FROM '{revision_files.MARKER_JSON}'::jsonb" in body
+    assert f"octet_length(body) <= {store.MAX_FILES_BYTES}" in body
+    assert body.count("organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid") == 2
+    assert "ALTER TABLE studio_draft_blobs FORCE  ROW LEVEL SECURITY" in body
+    assert not re.search(r"\bDROP\s+(TABLE|COLUMN|CONSTRAINT)\b|\bRENAME\b|\bUPDATE\s+\w|TRIGGER",
+                         body, re.I)
+    assert body.index("COMMIT;") < body.index("VALIDATE CONSTRAINT")
+
+
+def test_one_module_writes_the_texts_and_nothing_deletes_one() -> None:
+    """Slice A prunes nothing. A prune (slice B) needs the package row lock first."""
+    writers = [p.name for p in sorted(_GATEWAY.rglob("*.py"))
+               if re.search(r"(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+studio_draft_blobs",
+                            p.read_text(encoding="utf-8"), re.I)]
+    assert writers == ["revision_files.py"]
+    source = Path(revision_files.__file__).read_text(encoding="utf-8")
+    assert not re.search(r"(UPDATE|DELETE\s+FROM)\s+studio_draft_blobs", source, re.I)
+    for sql in (revision_files._HELD_SQL, revision_files._READ_SQL):
+        assert f"organization_id = {store._BOUND_ORG}" in sql
+    columns = revision_files._KEEP_SQL.split("(", 1)[1].split(")", 1)[0]
+    assert "organization_id" not in columns
+
+
+def test_the_flag_is_off_by_default_and_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    org = str(uuid.uuid4())
+    assert type(get_settings()).model_fields["studio_draft_blobs_orgs"].default == ""
+    for value, on in (("", False), ("*", True), (f"x, {org.upper()}", True),
+                      (str(uuid.uuid4()), False)):
+        monkeypatch.setattr(get_settings(), "studio_draft_blobs_orgs", value)
+        assert studio_flags.draft_blobs_on(org) is on
+        assert studio_flags.draft_blobs_on(None) is False
+        assert studio_flags.draft_blobs_now() is False, "no tenant is bound"
+
+    def broken() -> Any:
+        raise RuntimeError("no settings")
+
+    monkeypatch.setattr(studio_flags, "get_settings", broken)
+    assert studio_flags.draft_blobs_on(org) is False
+
+
+def test_a_marker_with_no_map_is_no_file_of_the_app() -> None:
+    doc = _manifest()
+    row = _full_rev(1, doc, dict(revision_files.MARKER))
+    with pytest.raises(revision_files.RevisionFilesDamaged):
+        _run(store.get_revision(_FakeDb(row), ANA, str(uuid.uuid4()), 1))
+    latest = _latest(1, doc, dict(revision_files.MARKER))
+    with pytest.raises(revision_files.RevisionFilesDamaged):
+        _run(store._latest_revision(_FakeDb(latest), str(uuid.uuid4())))
+
+
+def test_the_refusal_of_a_damaged_revision_is_plain_words() -> None:
+    said = str(revision_files.RevisionFilesDamaged())
+    assert said == revision_files.DAMAGED_TEXT
+    assert not re.search(r"[0-9{}#_]|sha|hash|blob|marker", said, re.I), said
+    assert "draft did not change" in said
+
+
+def test_the_blobs_r8_file_is_named_in_the_ci_skip_guard() -> None:
+    assert "tests/unit/test_studio_draft_blobs_r8.py" in r8_lists.must_run()

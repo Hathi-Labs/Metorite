@@ -581,6 +581,31 @@ def test_a_token_shaped_json_value_refuses(clone, value: str) -> None:
     assert "zz_j.meta" in res.stderr
 
 
+@pytest.mark.parametrize("body,refused", [
+    ("const key = 'ghp_ABCDEFGHIJKLMNOPQRSTUV'", True), ("const key = process.env.KEY", False)],
+    ids=["token", "plain"])
+def test_a_token_in_a_studio_file_text_refuses(clone, body: str, refused: bool) -> None:
+    """STU-CAP-3 (task 7361). The code of a full revision is JSON, so step 7 reads it. The
+    texts of a reference row are in a TEXT column, and step 7 must read that one too.
+    Mutation: take ``studio_draft_blobs`` out of step 7 -> "token" is red."""
+    with clone.begin() as c:
+        app = c.execute(text(
+            "INSERT INTO apps (organization_id, slug, name, owner_email, workspace_path, format,"
+            " manifest) VALUES (CAST(:o AS uuid), 'blobs', 'X', 'x@h3rls.test', '', 'manifest',"
+            " CAST(:m AS jsonb)) RETURNING id"),
+            {"o": clone.org_a, "m": '{"studio": 1}'}).scalar_one()
+        c.execute(text(
+            "INSERT INTO studio_draft_blobs (organization_id, app_id, sha256, body)"
+            " VALUES (CAST(:o AS uuid), :a, :s, :b)"),
+            {"o": clone.org_a, "a": app, "s": "a" * 64, "b": body})
+    orgs = _orgs(clone)
+    res = _run(clone, "h3rls-a")
+    assert (res.returncode != 0) is refused, res.stdout + res.stderr
+    if refused:
+        assert "studio_draft_blobs.body" in res.stderr and "ghp_" not in res.stderr
+        assert _orgs(clone) == orgs
+
+
 def test_the_change_log_is_empty_and_its_token_does_not_stop_the_export(clone) -> None:
     """LOG-3 (``project_management_app.md`` §3.8a.6). The text of a project is not
     JSON, so step 7 lets it pass. The log holds the same text as JSON. Mutation:
