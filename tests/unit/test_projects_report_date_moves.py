@@ -93,6 +93,14 @@ def test_a_first_date_is_no_move_and_a_gap_keeps_the_old_day() -> None:
     assert (gone.start, gone.end, gone.moves) == (_d("2026-12-20"), None, [])
     assert [dm._change(t) for t in (first, gap, gone, _track())] == [
         "Got its first date", "Moved 4 days later", "The date was removed", "Did not move"]
+    # It had the same date before the period, so this one is not its first date.
+    again = _track(_c("2026-11-20", "2027-01-01", None), _c("2026-12-05", None, "2027-01-01"),
+                   due="2027-01-01")
+    assert (again.start, again.moves, dm._change(again)) == (None, [], "The date was set again")
+    lost = _track(_c("2026-12-05", "2026-12-20", "2026-12-22"), _c("2026-12-09", "2026-12-22", None))
+    assert dm._change(lost) == "Moved 2 days later, and then the date was removed"
+    short = _track(_c("2026-12-05", None, "2026-12-22"), _c("2026-12-09", "2026-12-22", None))
+    assert dm._change(short) == "The date was removed"
 
 
 def test_a_date_that_one_day_took_back_was_never_the_plan() -> None:

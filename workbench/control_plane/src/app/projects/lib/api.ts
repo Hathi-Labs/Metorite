@@ -1780,7 +1780,7 @@ export interface DateMovesReport extends DateMovesWords {
     /** The planned date on each day that it changed, and on the two ends. */
     points: { on: string; due: string | null }[];
   })[];
-  moves: DateMovesWords["moves"] & {
+  moves: Omit<DateMovesWords["moves"], "rows"> & {
     rows: (DateMovesWords["moves"]["rows"][number] & { milestone_id: string; on: string })[];
   };
 }

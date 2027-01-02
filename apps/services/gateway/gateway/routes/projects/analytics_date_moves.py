@@ -153,10 +153,14 @@ def _way(days: int) -> str:
 def _change(track: Track) -> str:
     """What the date of one milestone did, in a few words."""
     if track.moves:
-        return f"Moved {_way(track.days)}" if track.days else "Moved and came back"
-    if track.start and not track.end:
+        out = f"Moved {_way(track.days)}" if track.days else "Moved and came back"
+        return out if track.end else f"{out}, and then the date was removed"
+    if not track.end and (track.start or track.steps):
         return "The date was removed"
-    return "Got its first date" if track.end and not track.start else "Did not move"
+    if track.end and not track.start:
+        # A date that was taken away before the period and set again is no first one.
+        return "The date was set again" if track.steps[0].held else "Got its first date"
+    return "Did not move"
 
 
 def answer_of(facts: list[Fact], today: date, *, cut: bool = False) -> str:

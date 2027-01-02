@@ -30,7 +30,7 @@ const QUIET = "text-muted-foreground";
 /** A date that held is gray. A date that moved has the colour of its state now, and
  *  a state with a gray colour gives the colour of the text. */
 function tone(row: DateMovesReport["milestones"][number]): string {
-  if (!row.moved) return `${QUIET}/50`;
+  if (!row.moved) return "text-muted-foreground/50";
   const { text } = milestoneStateAccent(row.state?.code);
   return text === QUIET ? "text-foreground" : text;
 }
