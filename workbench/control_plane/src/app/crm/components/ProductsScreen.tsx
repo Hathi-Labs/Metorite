@@ -378,7 +378,7 @@ export function PictureView({
           <span className="text-destructive">{error}</span>
         </p>
       )}
-      <div ref={part} tabIndex={-1} className="outline-none">
+      <div ref={part} tabIndex={-1} className="rounded outline-none focus-visible:ring-2 focus-visible:ring-ring">
         {picture ? (
           <div className="flex flex-wrap items-center gap-3 px-4 py-3">
             {lost === picture.id ? (
