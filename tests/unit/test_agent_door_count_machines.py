@@ -12,12 +12,12 @@ What it pins:
 
 * With the setting off, each answer is the one of before, and nothing counts.
 * Past the limit each route answers 429 ``rate_limited`` with ``Retry-After``,
-  60 seconds at most, with no lookup and no read of the body.
+  with no lookup and no read of the body. Each minute has room again.
 * The three routes share one count, and ``/mcp`` has another.
 * A live token leaves the count, and a full address does not stop it.
-* ``revoked`` keeps the place of its token, for a short time and not longer.
+* ``revoked`` gives its token a place for some requests, and no endless one.
 * One request takes one count, also with a second lookup.
-* An outage of either lookup gives the hour back and keeps the minute.
+* A lookup with no answer keeps the place of a live token.
 * No log line and no key holds a token, a hash or an address.
 """
 from __future__ import annotations
@@ -75,6 +75,7 @@ def _on(monkeypatch, door) -> None:  # noqa: F811
     slots = asyncio.Semaphore(door_count.MCP_AT_ONCE)
     monkeypatch.setattr(door_count, "_mcp", door_count._Door("mcp", slots))
     monkeypatch.setattr(door_count, "_machine", door_count._Door("machine", slots))
+    _limits(monkeypatch)
     monkeypatch.setattr(door_count, "COUNT_TIMEOUT_S", 60.0)
     monkeypatch.setattr(door_count, "GIVE_BACK_TIMEOUT_S", 60.0)
     for module in (bearer, foreman_door):
@@ -105,10 +106,10 @@ def lookups(monkeypatch, door) -> SimpleNamespace:  # noqa: F811
     return seen
 
 
-def _limits(monkeypatch, *, minute: int = 1_000, hour: int = 1_000) -> None:
+def _limits(monkeypatch, *, minute: int = 1_000, mcp: int = 1_000) -> None:
     window = door_limiter.Window
-    monkeypatch.setattr(door_count, "SOURCE_WINDOWS", (
-        window("minute", 60, minute), window("hour", 3_600, hour)))
+    monkeypatch.setattr(door_count._machine, "source", (window("minute", 60, minute),))
+    monkeypatch.setattr(door_count, "SOURCE_WINDOWS", (window("minute", 60, mcp),))
 
 
 async def _settle() -> None:
@@ -117,11 +118,8 @@ async def _settle() -> None:
         await asyncio.sleep(0)
 
 
-def _counts(redis: _FakeRedis, action: str = "machine") -> tuple[int, int]:
-    """What the source of *action* has in the minute and in the hour."""
-    return tuple(  # type: ignore[return-value]
-        sum(v for k, v in redis.data.items() if f":{door_count.DOOR_ID}:{action}:{w}:" in k)
-        for w in ("minute", "hour"))
+def _count(redis: _FakeRedis, action: str = "machine") -> int:
+    return sum(v for k, v in redis.data.items() if f":{door_count.DOOR_ID}:{action}:" in k)
 
 
 async def _raw(path: str = SYNC, token: str | None = TOKEN, *, address: str = SOURCE,
@@ -154,7 +152,7 @@ async def _mcp(token: str, address: str = SOURCE) -> int:
 # ── The setting and the numbers ─────────────────────────────────────────────
 
 
-def test_the_machine_routes_add_no_slot(monkeypatch) -> None:
+def test_the_numbers_and_the_slots(monkeypatch) -> None:
     """The shared pool has 16 connections, so the routes use the slots of /mcp."""
     spec = importlib.util.find_spec("agent_edge.door_count")
     assert spec is not None and spec.loader is not None
@@ -164,7 +162,12 @@ def test_the_machine_routes_add_no_slot(monkeypatch) -> None:
     assert fresh._machine.slots is fresh._mcp.slots
     assert fresh._machine.slots is not fresh._poll.slots
     assert fresh._machine.refused is not fresh._mcp.refused
-    assert (fresh.MACHINE_WAIT_MAX_S, fresh.REVOKED_FOR_S) == (60, 600.0)
+    window = door_limiter.Window
+    # ⚠️ No hour: an order to stop must not wait for the end of one.
+    assert fresh._machine.source == (window("minute", 60, 600),)
+    assert fresh._machine.site == (window("minute", 60, 2_400),)
+    assert (fresh._mcp.source, fresh._poll.source) == (None, None)
+    assert (fresh.PLACE_FOR_S, fresh.PLACE_USES) == (600.0, 5)
 
 
 @pytest.mark.parametrize("path", ROUTES)
@@ -213,31 +216,41 @@ async def test_past_the_limit_a_route_answers_429_with_no_lookup(
     assert await _ask(path=path, address=OTHER) == INVALID, "another source has its own"
 
 
-async def test_a_full_hour_asks_for_60_seconds_at_most(monkeypatch, redis, lookups) -> None:
-    """A machine that waits for the end of the hour gets its orders too late."""
-    _limits(monkeypatch, hour=1)
-    assert await _ask() == INVALID
-    for _ in range(2):  # the count first, then the memo of refusals
+async def test_the_next_minute_has_room_again(monkeypatch, redis, lookups) -> None:
+    clock = SimpleNamespace(at=1_800_000_000.0)
+    monkeypatch.setattr(door_limiter, "time", SimpleNamespace(time=lambda: clock.at))
+    mono = SimpleNamespace(monotonic=lambda: clock.at)
+    monkeypatch.setattr(door_count, "time", mono)
+    monkeypatch.setattr(oauth_limit, "time", mono)
+    _limits(monkeypatch, minute=1)
+    for _ in range(50):
+        assert await _ask() == INVALID
         got = await _raw(SYNC, BAD)
         assert (got.status_code, got.headers["retry-after"]) == (429, "60")
-    assert max(door_count._machine.refused.values()) > 0
+        clock.at += int(got.headers["retry-after"])
+
+
+async def test_an_ipv6_site_has_a_count_too(monkeypatch, redis, lookups) -> None:
+    monkeypatch.setattr(door_count._machine, "site", (door_limiter.Window("minute", 60, 2),))
+    got = [await _ask(address=f"2001:db8:1:{n}::1") for n in range(3)]
+    assert got == [INVALID, INVALID, LIMITED]
 
 
 async def test_the_three_routes_share_one_count_apart_from_mcp(
     monkeypatch, redis, lookups,
 ) -> None:
-    _limits(monkeypatch, minute=3)
+    _limits(monkeypatch, minute=3, mcp=3)
     assert [await _ask(path=p) for p in ROUTES] == [INVALID] * 3
     assert [await _ask(path=p) for p in ROUTES] == [LIMITED] * 3
     assert await _mcp(BAD) == 401, "/mcp has room"
     assert [await _mcp(BAD) for _ in range(3)] == [401, 401, 429]
     assert await _ask(address=OTHER) == INVALID
     await _settle()
-    assert (_counts(redis)[0], _counts(redis, "mcp")[0]) == (4, 3)
+    assert (_count(redis), _count(redis, "mcp")) == (4, 3)
 
 
 async def test_a_full_mcp_does_not_stop_a_machine(monkeypatch, redis, lookups) -> None:
-    _limits(monkeypatch, minute=1)
+    _limits(monkeypatch, mcp=1)
     assert [await _mcp(BAD) for _ in range(2)] == [401, 429]
     assert await _ask() == INVALID
 
@@ -263,7 +276,7 @@ async def test_a_live_token_leaves_the_count_and_passes_a_full_address(
     _limits(monkeypatch, minute=2)
     assert (await _raw()).status_code == 200
     await _settle()
-    assert _counts(redis) == (0, 0)
+    assert _count(redis) == 0
     assert [await _ask() for _ in range(3)] == [INVALID, INVALID, LIMITED]
     assert (await _raw()).status_code == 200
     assert lookups.calls == 4, "the lookup still runs"
@@ -276,7 +289,7 @@ async def test_a_live_token_of_an_organization_with_a_route_off_leaves_it_too(
     monkeypatch.setattr(get_settings(), "forge_log_orgs", "")
     assert (await _raw(LOG)).status_code == 404
     await _settle()
-    assert _counts(redis) == (0, 0) and len(door_count._live) == 1
+    assert _count(redis) == 0 and len(door_count._live) == 1
 
 
 async def test_mcp_and_the_machine_routes_share_the_memo_of_live_tokens(
@@ -292,76 +305,93 @@ async def test_mcp_and_the_machine_routes_share_the_memo_of_live_tokens(
 # ── `revoked` ───────────────────────────────────────────────────────────────
 
 
-async def test_a_revoked_machine_hears_it_two_times_at_a_full_address(
-    monkeypatch, redis, door, lookups,  # noqa: F811
+async def test_a_second_revoked_arrives_at_a_full_address(
+    monkeypatch, redis, lookups,
 ) -> None:
-    """A Foreman stops its jobs after two `revoked` answers in a row, and a 429
-    between them starts its count again (`forge.mjs`)."""
-    door.live[DEAD] = door.live[TOKEN]
+    """A Foreman stops its jobs after two such answers in a row (C3). Here the
+    edge did not know the token before."""
     _limits(monkeypatch, minute=2)
-    assert (await _raw(SYNC, DEAD)).status_code == 200
-    await _settle()
-    assert [await _ask() for _ in range(3)] == [INVALID, INVALID, LIMITED]
-    del door.live[DEAD]  # a person revokes the connection
-    assert [await _ask(DEAD) for _ in range(3)] == [REVOKED] * 3
+    assert await _ask(DEAD) == REVOKED
+    assert [await _ask() for _ in range(2)] == [INVALID, LIMITED]
+    assert await _ask(DEAD) == REVOKED
 
 
-async def test_a_plain_dead_token_loses_its_place(
+async def test_a_live_token_that_a_person_revokes_hears_it_two_times(
     monkeypatch, redis, door, lookups,  # noqa: F811
 ) -> None:
+    door.live[DEAD] = door.live[TOKEN]
+    assert (await _raw(SYNC, DEAD)).status_code == 200
     _limits(monkeypatch, minute=0)
-    door_count._note_live(agent_tokens.hash_token(BAD))
-    assert [await _ask(), await _ask()] == [INVALID, LIMITED]
+    del door.live[DEAD]
+    assert [await _ask(DEAD) for _ in range(2)] == [REVOKED] * 2
+    assert door_count._live == {}
 
 
-async def test_the_place_after_revoked_has_an_early_end(monkeypatch, redis, lookups) -> None:
+async def test_mcp_does_not_end_the_place_of_a_machine(monkeypatch, redis, lookups) -> None:
+    _limits(monkeypatch, minute=1)
+    assert await _ask(DEAD) == REVOKED
+    assert await _mcp(DEAD, OTHER) == 401
+    assert await _ask(DEAD) == REVOKED
+
+
+async def test_the_places_after_revoked_have_an_end(monkeypatch, redis, lookups) -> None:
+    """A dead token meets the count again after some requests."""
+    _limits(monkeypatch, minute=1)
+    got = [await _ask(DEAD) for _ in range(door_count.PLACE_USES + 2)]
+    assert got == [*[REVOKED] * (door_count.PLACE_USES + 1), LIMITED]
+    assert lookups.calls == door_count.PLACE_USES + 1
+
+
+async def test_a_place_ends_by_time_too(monkeypatch, redis, lookups) -> None:
     clock = SimpleNamespace(at=1_000.0)
     monkeypatch.setattr(door_count, "time", SimpleNamespace(monotonic=lambda: clock.at))
-    _limits(monkeypatch, minute=0)
-    door_count._note_live(agent_tokens.hash_token(DEAD))
+    _limits(monkeypatch, minute=1)
     assert await _ask(DEAD) == REVOKED
-    clock.at += door_count.REVOKED_FOR_S - 1
+    clock.at += door_count.PLACE_FOR_S - 1
     assert await _ask(DEAD) == REVOKED, "this answer gives no later end"
     clock.at += 1
     assert await _ask(DEAD) == LIMITED
 
 
-async def test_a_revoked_token_near_its_end_gets_no_later_end(
-    monkeypatch, redis, lookups,
-) -> None:
-    clock = SimpleNamespace(at=1_000.0)
-    monkeypatch.setattr(door_count, "time", SimpleNamespace(monotonic=lambda: clock.at))
+async def test_the_places_have_a_size(monkeypatch) -> None:
+    monkeypatch.setattr(door_count, "LIVE_MAX", 2)
+    door_ = door_count._machine
+    for name in ("a", "b", "c"):
+        door_count.Entry(token_hash=name, door=door_).revoked()
+    assert list(door_.places) == ["b", "c"]
+
+
+async def test_a_plain_dead_token_loses_its_place(monkeypatch, redis, lookups) -> None:
     _limits(monkeypatch, minute=0)
-    door_count._note_live(agent_tokens.hash_token(DEAD))
-    clock.at += door_count.LIVE_FOR_S - 5
-    assert await _ask(DEAD) == REVOKED
-    clock.at += 5
-    assert await _ask(DEAD) == LIMITED
+    door_count._note_live(agent_tokens.hash_token(BAD))
+    assert [await _ask(), await _ask()] == [INVALID, LIMITED]
 
 
-async def test_a_revoked_token_with_no_entry_gets_none_and_takes_one_count(
-    redis, door, lookups,  # noqa: F811
-) -> None:
+async def test_two_lookups_take_one_count(redis, door, lookups) -> None:  # noqa: F811
     assert await _ask(DEAD) == REVOKED
     await _settle()
-    assert (lookups.calls, door.read_again) == (1, [DEAD]), "two lookups"
-    assert _counts(redis) == (1, 1) and door_count._live == {}
+    assert (lookups.calls, door.read_again) == (1, [DEAD])
+    assert _count(redis) == 1
 
 
 # ── An outage and a fault of the counter ────────────────────────────────────
 
 
+@pytest.mark.parametrize(("error", "answer"), [(_Outage(), OUTAGE), (RuntimeError("x"), INVALID)],
+                         ids=["outage", "another error"])
 @pytest.mark.parametrize("which", ["fault", "again_fault"])
-async def test_an_outage_of_a_lookup_gives_the_hour_back(
-    redis, lookups, which,
+async def test_a_lookup_with_no_answer_keeps_the_place_of_a_live_token(
+    monkeypatch, redis, lookups, which, error, answer,
 ) -> None:
-    setattr(lookups, which, _Outage())
-    assert await _ask(DEAD) == OUTAGE
+    setattr(lookups, which, error)
+    assert await _ask(DEAD) == answer
     await _settle()
-    assert _counts(redis) == (1, 0)
+    assert _count(redis) == 1
     door_count._note_live(agent_tokens.hash_token(DEAD))
-    assert await _ask(DEAD) == OUTAGE
-    assert len(door_count._live) == 1, "a 503 says nothing on the token"
+    _limits(monkeypatch, minute=0)
+    assert [await _ask(DEAD) for _ in range(2)] == [answer] * 2
+    setattr(lookups, which, None)
+    assert await _ask(DEAD) == REVOKED
 
 
 @pytest.mark.parametrize("how", ["error", "hang", "slots"])

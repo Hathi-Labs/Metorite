@@ -666,16 +666,19 @@ def oauth_limit_enabled() -> bool:
     return bool(get_settings().agent_oauth_limit_enabled)
 
 
-#: WS-MCP EA-7b and EA-7c (spec §15). The numbers of the request counts on
-#: ``/mcp``, on the pairing poll and on the three routes of a machine. Each has
-#: its own count of a source. A request with a live
-#: token does not stay in the count. A machine whose token ended asks about 24
-#: times an hour, so one source has room for over 1,000 of them. A program polls 12 times a
+#: WS-MCP EA-7b (spec §15). The numbers of the request counts on ``/mcp`` and on
+#: the pairing poll. Each has its own count of a source. A request with a live
+#: token does not stay in the count of ``/mcp``. A program polls 12 times a
 #: minute and for 10 minutes, so one source has room for 250 pairings an hour.
 DOOR_LIMIT_SOURCE_PER_MINUTE = 3_000
 DOOR_LIMIT_SOURCE_PER_HOUR = 30_000
 #: The requests of one IPv6 /48, the network of one site, in one minute.
 DOOR_LIMIT_SITE_PER_MINUTE = 4 * DOOR_LIMIT_SOURCE_PER_MINUTE
+#: EA-7c: the three routes of a machine. ⚠️ Only a minute, and no hour: each
+#: minute has room again, because an order to stop must not wait for an hour. A
+#: machine with a live token takes no room, and one source has 600 others.
+DOOR_LIMIT_MACHINE_PER_MINUTE = 600
+DOOR_LIMIT_MACHINE_SITE_PER_MINUTE = 4 * DOOR_LIMIT_MACHINE_PER_MINUTE
 #: The count of all sources is for the operator: past this number in one
 #: minute, the edge logs one line.
 DOOR_ALARM_ALL_PER_MINUTE = 9_000

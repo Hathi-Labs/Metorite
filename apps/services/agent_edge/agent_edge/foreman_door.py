@@ -77,11 +77,11 @@ RATE_LIMITED = "rate_limited"
 NOT_LIVE = "not_live"
 
 
-async def _person_revoked(raw: str | None) -> bool:
+async def _person_revoked(raw: str | None) -> bool | None:
     """True only when a person revoked the box connection of *raw* (C3).
 
-    An outage of the database raises 503. Any other error is False, so an
-    error never stops a job. An organization that the edge does not serve, or
+    An outage of the database raises 503. Any other error is ``None``, no
+    answer, so an error never stops a job. An organization that the edge does not serve, or
     a token of another audience, gets no ``revoked``. ⚠️ The box-token flag
     does not count: after a leak an admin turns it off and then revokes all
     box tokens, and that press must stop the machines.
@@ -96,7 +96,7 @@ async def _person_revoked(raw: str | None) -> bool:
                      error=type(exc).__name__, outage=outage)
         if outage:
             raise _Refused(503, UNAVAILABLE) from None
-        return False
+        return None
     if (found is None
             or found.resource != agent_oauth.resource()
             or not agent_oauth.org_allowed(found.organization_id)
@@ -111,7 +111,7 @@ async def _caller(request: Request) -> bearer.Caller:
 
     THE one token check of the three routes of a machine. EA-7c: the request
     count comes right before the lookup, and a request with no lookup takes no
-    count. Each path after the count ends its entry."""
+    count."""
     sent = request.headers.getlist("authorization")
     if len(sent) != 1:
         raise _Refused(401, INVALID_TOKEN)
@@ -129,6 +129,7 @@ async def _caller(request: Request) -> bearer.Caller:
     else:
         entry.passed()
         return caller
+    outage = refused.outage
     if refused.reason == NOT_LIVE:
         try:
             revoked = await _person_revoked(bearer.token_of(sent[0]))
@@ -138,7 +139,8 @@ async def _caller(request: Request) -> bearer.Caller:
         if revoked:
             entry.revoked()
             raise _Refused(401, REVOKED)
-    entry.failed(status=refused.status, outage=refused.outage)
+        outage = revoked is None
+    entry.failed(status=refused.status, outage=outage)
     if refused.status == 503:
         raise _Refused(503, UNAVAILABLE)
     raise _Refused(401, INVALID_TOKEN)

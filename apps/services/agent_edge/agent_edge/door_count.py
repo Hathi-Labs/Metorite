@@ -33,10 +33,14 @@ function here calls Redis or keeps a value.
    client keeps its place after each refresh. The memo grants nothing:
    ``bearer.authenticate`` still decides each request. ``/mcp`` and the machine
    routes read the same tokens, so they share the memo. A 401 takes the token
-   out, and a 503 keeps it. ⚠️ The 401 ``revoked`` of a machine route keeps it
-   too (:meth:`Entry.revoked`), for :data:`REVOKED_FOR_S` at most. A Foreman
-   acts on two such answers in a row, so the second one must not wait.
+   out. A lookup that gave no answer on the token keeps it, at a 503 and at a 401.
+   After a 401 ``revoked``, a machine gets a place of its own
+   (:meth:`Entry.revoked`): its next :data:`PLACE_USES` requests take no count,
+   for :data:`PLACE_FOR_S` at most. A Foreman acts on two such answers in a row.
+   A request on a place gives no new place, so a dead token meets the count again.
 5. **An outage.** :meth:`Entry.failed` gives the hour back and keeps the minute.
+   The machine routes have no hour: each minute has room again (the numbers of
+   ``acb_auth.agent_oauth`` say why).
    A client tries again some seconds after a 503, and an outage must not fill
    the hour of an honest address.
 6. **Only a known count goes back.** When the counter did not answer in time, it
@@ -45,8 +49,7 @@ function here calls Redis or keeps a value.
    logs one line and refuses nothing.
 8. **The answers.** ``mcp.py`` answers 429 with ``Retry-After``, never a 401,
    because a client drops a good token at a 401. A machine route answers 429
-   ``rate_limited`` with ``Retry-After``, :data:`MACHINE_WAIT_MAX_S` at most, so
-   a machine asks again soon. It never answers 400, 401, 403, 404 or 503 for a
+   ``rate_limited`` with ``Retry-After``. It never answers 400, 401, 403, 404 or 503 for a
    count, because a Foreman reads each of them as another fact. The poll answers 400
    ``slow_down``, because the program on the customer's machine stops at any
    status but 200 and 400.
@@ -63,7 +66,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 from acb_auth import agent_oauth, agent_tokens
 from acb_common import door_limiter, get_logger
@@ -84,6 +87,12 @@ SOURCE_WINDOWS: tuple[Window, ...] = (
 SITE_WINDOWS: tuple[Window, ...] = (
     Window("minute", 60, agent_oauth.DOOR_LIMIT_SITE_PER_MINUTE),
 )
+MACHINE_WINDOWS: tuple[Window, ...] = (
+    Window("minute", 60, agent_oauth.DOOR_LIMIT_MACHINE_PER_MINUTE),
+)
+MACHINE_SITE_WINDOWS: tuple[Window, ...] = (
+    Window("minute", 60, agent_oauth.DOOR_LIMIT_MACHINE_SITE_PER_MINUTE),
+)
 #: The count for the operator (rule 7).
 ALL_WINDOWS: tuple[Window, ...] = (
     Window("minute", 60, agent_oauth.DOOR_ALARM_ALL_PER_MINUTE),
@@ -96,11 +105,16 @@ GIVE_BACK_TIMEOUT_S = 1.0
 
 @dataclass
 class _Door:
-    """One count: its action, its own slots and its own memo of refusals."""
+    """One count: its action, its slots and its own memo of refusals. A machine
+    door also has numbers of its own, and the places of rule 4."""
 
     action: str
     slots: asyncio.Semaphore
     refused: dict[tuple[str, str], float] = field(default_factory=dict)
+    source: tuple[Window, ...] | None = None
+    site: tuple[Window, ...] | None = None
+    #: The hash of a token, to the end of its place and the uses that are left.
+    places: dict[str, tuple[float, int]] = field(default_factory=dict)
 
 
 #: The Redis calls that run at the same time. With the slots of
@@ -110,18 +124,16 @@ POLL_AT_ONCE = 2
 _mcp = _Door("mcp", asyncio.Semaphore(MCP_AT_ONCE))
 _poll = _Door("pair-poll", asyncio.Semaphore(POLL_AT_ONCE))
 #: The machine routes (EA-7c): their own count, and the slots of ``/mcp``.
-_machine = _Door("machine", _mcp.slots)
-
-#: The longest ``Retry-After`` of a machine route. A refusal comes from memory,
-#: so a second try costs no Redis call and no lookup.
-MACHINE_WAIT_MAX_S = 60
+_machine = _Door("machine", _mcp.slots, source=MACHINE_WINDOWS,
+                 site=MACHINE_SITE_WINDOWS)
 
 #: The memo of live tokens (rule 4): the hash of a token, to the monotonic time
 #: when its entry ends. The oldest goes out first.
 LIVE_MAX = 10_000
 LIVE_FOR_S = 3_600.0
-#: The longest rest of an entry after a ``revoked`` answer (rule 4).
-REVOKED_FOR_S = 600.0
+#: The place of a machine after a ``revoked`` answer (rule 4).
+PLACE_FOR_S = 600.0
+PLACE_USES = 5
 _live: dict[str, float] = {}
 
 #: The live give-backs. The loop keeps only a weak reference to a task.
@@ -145,10 +157,10 @@ def _start_give_back(door: _Door, counts: tuple[Count, ...], at: float) -> None:
 def _counts_of(door: _Door, request: Request) -> tuple[Count, ...]:
     """The counts that can refuse *request*: its source, and its IPv6 site."""
     source, site = oauth_limit.source_of(request, DOOR_ID)
-    counts = (Count(door.action, source, SOURCE_WINDOWS),)
+    counts = (Count(door.action, source, door.source or SOURCE_WINDOWS),)
     if site is None:
         return counts
-    return (*counts, Count(f"{door.action}-site", site, SITE_WINDOWS))
+    return (*counts, Count(f"{door.action}-site", site, door.site or SITE_WINDOWS))
 
 
 async def _take(door: _Door, counts: tuple[Count, ...]) -> tuple[int, float]:
@@ -212,6 +224,16 @@ def _note_live(token_hash: str) -> None:
     _live[token_hash] = time.monotonic() + LIVE_FOR_S
 
 
+def _take_place(door: _Door, token_hash: str) -> bool:
+    """Use the place of a token once (rule 4). False when it has none."""
+    until, left = door.places.pop(token_hash, (0.0, 0))
+    if until <= time.monotonic():
+        return False
+    if left > 1:
+        door.places[token_hash] = (until, left - 1)
+    return True
+
+
 def remember_issued(token: str) -> None:
     """Note an access token that the edge issues now (rule 4)."""
     if agent_oauth.door_limit_enabled():
@@ -242,6 +264,7 @@ class Entry:
     counts: tuple[Count, ...] = ()
     at: float = 0.0
     door: _Door = field(default_factory=lambda: _mcp)
+    placed: bool = False
 
     def passed(self) -> None:
         """The token is live (rules 3 and 4)."""
@@ -256,20 +279,27 @@ class Entry:
         store gave no answer on the token (rules 4 and 5)."""
         if self.token_hash is None:
             return
-        if status == 401:
+        if status == 401 and not outage:
             _live.pop(self.token_hash, None)
         if outage and self.counts:
             hours = tuple(
                 Count(c.action, c.addr, tuple(w for w in c.windows if w.seconds > 60))
                 for c in self.counts if any(w.seconds > 60 for w in c.windows))
-            _start_give_back(self.door, hours, self.at)
+            if hours:
+                _start_give_back(self.door, hours, self.at)
 
     def revoked(self) -> None:
-        """A person ended the connection of the token (rule 4). The entry stays
-        a short time and never gets a later end. A token with no entry gets none."""
-        until = None if self.token_hash is None else _live.get(self.token_hash)
-        if until is not None and self.token_hash is not None:
-            _live[self.token_hash] = min(until, time.monotonic() + REVOKED_FOR_S)
+        """A person ended the connection of the token (rule 4). It is not live,
+        and its next requests get a place. A request on a place gives none."""
+        if self.token_hash is None:
+            return
+        _live.pop(self.token_hash, None)
+        if self.placed:
+            return
+        places = self.door.places
+        while len(places) >= LIVE_MAX:
+            del places[next(iter(places))]
+        places[self.token_hash] = (time.monotonic() + PLACE_FOR_S, PLACE_USES)
 
 
 async def _enter_with(door: _Door, request: Request, token: str) -> Entry:
@@ -279,6 +309,8 @@ async def _enter_with(door: _Door, request: Request, token: str) -> Entry:
     token_hash = agent_tokens.hash_token(token)
     if _is_live(token_hash):
         return Entry(token_hash=token_hash, door=door)
+    if _take_place(door, token_hash):
+        return Entry(token_hash=token_hash, door=door, placed=True)
     taken = await _enter(door, request)
     return Entry(taken.wait, token_hash, taken.counts, taken.at, door)
 
@@ -290,8 +322,7 @@ async def enter_mcp(request: Request, token: str) -> Entry:
 
 async def enter_machine(request: Request, token: str) -> Entry:
     """Count one request of a machine route (EA-7c, rules 1, 2 and 8)."""
-    entry = await _enter_with(_machine, request, token)
-    return replace(entry, wait=min(entry.wait, MACHINE_WAIT_MAX_S))
+    return await _enter_with(_machine, request, token)
 
 
 async def poll_refused(request: Request) -> bool:

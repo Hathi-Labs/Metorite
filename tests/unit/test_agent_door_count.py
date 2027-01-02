@@ -318,6 +318,8 @@ async def test_an_outage_gives_the_hour_back_and_keeps_the_entry(redis, store) -
     await _settle()
     assert (_counts(redis, "mcp"), _counts(redis, "mcp", "hour")) == (1, 0)
     store.fault = RuntimeError("x")  # no outage, and no answer on the token either
+    assert (await _mcp()).status_code == 401
+    assert len(door_count._live) == 1, "this 401 says nothing on the token"
     assert (await _mcp(BAD)).status_code == 401
     await _settle()
     assert (_counts(redis, "mcp"), _counts(redis, "mcp", "hour")) == (2, 0)
