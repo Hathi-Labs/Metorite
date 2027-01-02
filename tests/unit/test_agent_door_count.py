@@ -18,7 +18,7 @@ What it pins:
   memo of such tokens grants nothing.
 * A token that the edge issues is in the memo at once.
 * An outage gives the hour back and keeps the minute.
-* A fault of the counter lets the request pass, in a short time.
+* The answer on a store fault, in a short time.
 * No log line and no key holds a token, a code or an address.
 """
 from __future__ import annotations
@@ -38,7 +38,8 @@ from acb_common import door_limiter, get_settings, tenant_redis
 from acb_common.settings import Settings
 from acb_common.tenant_redis import TenantRedis
 from agent_edge import app as edge_app
-from agent_edge import bearer, door_count, oauth_limit, token_endpoint
+from agent_edge import bearer, door_count, mcp, oauth_limit, token_endpoint
+from fastapi import Request
 
 from tests.unit._door_clock import hold_door_clock
 from tests.unit.test_agent_oauth_limit import _FakeRedis
@@ -229,8 +230,6 @@ async def test_past_the_limit_mcp_answers_429_with_no_lookup(monkeypatch, redis,
 
 async def test_a_large_body_meets_the_count_before_its_read(monkeypatch, redis, store) -> None:
     _limits(monkeypatch, minute=0)
-    from agent_edge import mcp
-
     got = await _mcp(BAD, body=b"x" * (mcp.MAX_BODY_BYTES + 1))
     assert (got.status_code, store.calls) == (429, 0)
 
@@ -273,7 +272,8 @@ async def test_an_organization_off_the_list_stays_in_the_count(monkeypatch, redi
     monkeypatch.setattr(get_settings(), "agent_access_orgs", "")
     assert (await _mcp()).status_code == 401
     await _settle()
-    assert (_counts(redis, "mcp"), door_count._live) == (1, {})
+    assert (_counts(redis, "mcp"), _counts(redis, "mcp", "hour")) == (1, 1)
+    assert door_count._live == {}
 
 
 async def test_a_full_address_does_not_stop_a_token_that_was_live(
@@ -321,6 +321,40 @@ async def test_an_outage_gives_the_hour_back_and_keeps_the_entry(redis, store) -
     assert (await _mcp(BAD)).status_code == 401
     await _settle()
     assert (_counts(redis, "mcp"), _counts(redis, "mcp", "hour")) == (2, 0)
+
+
+async def test_a_give_back_goes_to_the_window_of_its_count(monkeypatch, redis, store) -> None:
+    """The check can end after the minute of its count. The new minute keeps its
+    own requests."""
+    clock = SimpleNamespace(at=START)
+    monkeypatch.setattr(door_limiter, "time", SimpleNamespace(time=lambda: clock.at))
+    request: Any = SimpleNamespace(client=SimpleNamespace(host=SOURCE))
+    entry = await door_count.enter_mcp(request, GOOD)
+    clock.at += 60
+    assert (await door_count.enter_mcp(request, BAD)).wait == 0
+    entry.passed()
+    await _settle()
+    minutes = [v for k, v in sorted(redis.data.items())
+               if f":{door_count.DOOR_ID}:mcp:minute:" in k]
+    assert minutes == [0, 1]
+
+
+@pytest.mark.parametrize("error", [ValueError("x"), asyncio.CancelledError()],
+                         ids=["another error", "cancelled"])
+async def test_a_check_with_no_end_stays_in_the_count(
+    monkeypatch, redis, store, error,
+) -> None:
+    async def authenticate(*_: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(bearer, "authenticate", authenticate)
+    request = Request({"type": "http", "client": (SOURCE, 0), "headers": [
+        (b"authorization", f"Bearer {GOOD}".encode())]})
+    with pytest.raises(type(error)):
+        await mcp._caller_of(request)
+    await _settle()
+    assert (_counts(redis, "mcp"), _counts(redis, "mcp", "hour")) == (1, 1)
+    assert door_count._live == {}
 
 
 async def test_the_memo_of_live_tokens_has_an_end_and_a_size(monkeypatch) -> None:
