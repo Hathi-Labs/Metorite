@@ -30,7 +30,12 @@ const MESSAGE = {
   send_regime: null, sent_at: "2026-12-24T06:00:00Z",
 };
 
-async function send(page: Page, recorded: boolean) {
+/** What the send answers. */
+type Answer = { status?: number; json?: object; body?: string };
+const went = (recorded: boolean): Answer =>
+  ({ json: { wa_message_id: "w2", send_regime: "session", ...(recorded ? {} : { recorded: false }) } });
+
+async function send(page: Page, answer: Answer) {
   await page.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/api/auth/me") return route.fulfill({ json: MEMBER });
@@ -38,7 +43,7 @@ async function send(page: Page, recorded: boolean) {
     if (path === "/api/whatsapp/chats") return route.fulfill({ json: [CHAT] });
     if (path === "/api/whatsapp/chats/chat1/messages") return route.fulfill({ json: [MESSAGE] });
     if (path === "/api/whatsapp/chats/chat1/send") {
-      return route.fulfill({ json: { wa_message_id: "w2", send_regime: "session", ...(recorded ? {} : { recorded: false }) } });
+      return route.fulfill(answer);
     }
     if (path === "/api/whatsapp/streams") {
       return route.fulfill({ json: { needs_reply: 1, waiting: 0, groups: 0, all: 1, snoozed: 0 } });
@@ -54,15 +59,32 @@ async function send(page: Page, recorded: boolean) {
   const answered = page.waitForResponse("**/chats/chat1/send");
   await box.press("Control+Enter");
   await answered;
-  await expect(box).toHaveValue("");
+  await expect(box).toHaveValue(answer.status ? "It ships on Friday." : "");
 }
 
 test("a message that the chat could not save says that it went", async ({ page }) => {
-  await send(page, false);
+  await send(page, went(false));
   await expect(page.getByText(WORDS)).toBeVisible();
 });
 
 test("a message that the chat saved says nothing more", async ({ page }) => {
-  await send(page, true);
+  await send(page, went(true));
   await expect(page.getByText(WORDS)).toHaveCount(0);
 });
+
+/** Task 7466: the box showed "HTTP 500". Mutation: give `HTTP ${res.status}` in `lib/api.ts` again. */
+const UNREADABLE = "We can't read the saved sign-in for this number, so this did not go through. " +
+  "Contact support. Do not disconnect the number, because that deletes its chats.";
+for (const [name, answer, words] of [
+  ["a bare 500", { status: 500, body: "Internal Server Error" },
+    "Something went wrong on our side. Check what was saved or sent before you try again."],
+  ["a sign-in that does not decrypt", { status: 503, json: { detail: UNREADABLE } }, UNREADABLE],
+] as const) {
+  test(`a failed send has words and keeps the text: ${name}`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await send(page, answer);
+    await expect(page.getByText(words)).toBeVisible();
+    await expect(page.getByText(/HTTP/)).toHaveCount(0);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/inbox-390-${answer.status}.png` });
+  });
+}

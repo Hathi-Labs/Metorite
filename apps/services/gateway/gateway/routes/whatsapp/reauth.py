@@ -75,6 +75,12 @@ WORDS_SEND_STALE = "This number was just connected again. Send your message agai
 WORDS_CALL = (
     "WhatsApp no longer accepts the sign-in for this number. Connect it again "
     "in WhatsApp, Numbers.")
+#: The stored sign-in does not decrypt: a key on our side is wrong. No words here send
+#: the member to "Connect again": only a marked number can, and a Disconnect deletes
+#: the chats.
+WORDS_UNREADABLE = (
+    "We can't read the saved sign-in for this number, so this did not go through. "
+    "Contact support. Do not disconnect the number, because that deletes its chats.")
 WORDS_NEW_TOKEN = "Meta did not accept this token. Make a new one and try again."
 
 
@@ -84,6 +90,13 @@ class NumberNeedsReauth(HTTPException):
 
     def __init__(self) -> None:
         super().__init__(status_code=409, detail=WORDS_CALL)
+
+
+class SignInUnreadable(HTTPException):
+    """The 503 of a stored sign-in that does not decrypt. No call went to Meta."""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=503, detail=WORDS_UNREADABLE)
 
 
 # ── The flag ────────────────────────────────────────────────────────────────

@@ -1162,6 +1162,7 @@ Verified against code, 2026-12-24. The spec audit of task 664 returned GO-NARROW
 | Send refused, member | "WhatsApp no longer accepts the sign-in for this number, so nothing was sent. Connect it again in WhatsApp, Numbers. Your chats stay." |
 | Send during a change of token | "This number was just connected again. Send your message again." |
 | Other call, member | "WhatsApp no longer accepts the sign-in for this number. Connect it again in WhatsApp, Numbers." |
+| The saved sign-in does not decrypt, member (task 7466). It answers 503, and it marks nothing | "We can't read the saved sign-in for this number, so this did not go through. Contact support. Do not disconnect the number, because that deletes its chats." |
 | A new token that Meta refuses | "Meta did not accept this token. Make a new one and try again." |
 | Numbers page, badge | "Needs reconnect" |
 | Numbers page, line | "WhatsApp no longer accepts the sign-in for this number. New messages may not arrive and you can't send. Connect it again to continue. Your chats stay." |

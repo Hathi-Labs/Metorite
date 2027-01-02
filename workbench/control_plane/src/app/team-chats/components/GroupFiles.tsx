@@ -168,7 +168,7 @@ export default function GroupFiles({
                       {day.photos.map((f) => (
                         <li key={f.id} className="min-w-0">
                           <MessageFile world={world} message={messageOf(f)} file={f} fill />
-                          <p className="truncate pt-1 text-xs text-muted-foreground">{fromLine(messageOf(f))}</p>
+                          <p className="[overflow-wrap:anywhere] pt-1 text-xs text-muted-foreground">{fromLine(messageOf(f))}</p>
                           {goTo(f)}
                         </li>
                       ))}
@@ -180,7 +180,7 @@ export default function GroupFiles({
                         <li key={f.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
                           <div className="min-w-0 max-w-full flex-1 basis-60">
                             <MessageFile world={world} message={messageOf(f)} file={f} />
-                            <p className="truncate pt-1 text-xs text-muted-foreground">{fromLine(messageOf(f))}</p>
+                            <p className="[overflow-wrap:anywhere] pt-1 text-xs text-muted-foreground">{fromLine(messageOf(f))}</p>
                           </div>
                           {goTo(f)}
                         </li>

@@ -44,6 +44,7 @@ Run (real Postgres)::
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import traceback
 import types
@@ -1492,3 +1493,32 @@ async def test_a_retired_number_wins_over_a_mark_on_both_screens(world):
     account, row = await _screens(n, _MEMBER)
     assert (account.needs_reconnect, account.sync_status) == (False, "disconnected")
     assert (row.status, row.last_error) == ("error", "number_retired")
+
+
+# ── A sign-in that does not decrypt (task 7466) ─────────────────────────────
+
+
+@pytest.mark.parametrize("call", ["send", "history"])
+async def test_a_sign_in_that_does_not_decrypt_answers_in_plain_words(world, monkeypatch, call):
+    """A changed key gave a bare 500. Mutation: drop the ``try`` of
+    ``core.read_sign_in``, and this is red."""
+    from cryptography.fernet import Fernet
+    from gateway.routes.whatsapp import reauth
+
+    if call == "history":
+        monkeypatch.setenv("WHATSAPP_HISTORY_SYNC", "1")
+    n = world.number()
+    other = base64.urlsafe_b64encode(Fernet(Fernet.generate_key()).encrypt(b"{}")).decode()
+    _exec(world.p, "UPDATE wa_accounts SET history_sync_state = 'failed', created_at = now(), "
+          "credentials_encrypted = :c WHERE id = CAST(:i AS uuid)", i=n.id, c=other)
+    before = n.row()
+    with structlog.testing.capture_logs() as events:
+        err = await _refused(_member_send(n) if call == "send" else _history(n))
+
+    assert (err.status_code, err.detail) == (503, reauth.WORDS_UNREADABLE)
+    # No call to Meta, no message, and the number is not marked: the key is our fault.
+    assert world.meta.requests == [] and n.counts() == (1, 0)
+    assert n.row() == before
+    (line,) = [e for e in events if e["event"] == "whatsapp.sign_in_unreadable"]
+    assert line["error_class"] == "InvalidToken" and line["account_id"] == n.id
+    _clean(events, err.detail)

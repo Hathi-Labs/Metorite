@@ -2,6 +2,7 @@
 // default on failure so the read-only UI degrades to an empty state rather than
 // throwing (the gateway may not be running in a pure-frontend dev session).
 
+import { failureWords, NO_ANSWER } from "./failure";
 import type {
   WaAccount,
   WaCategory,
@@ -44,13 +45,12 @@ async function sendJSON<T>(
     });
     const data = (await res.json().catch(() => null)) as T | null;
     if (!res.ok) {
-      const detail =
-        (data as { detail?: string } | null)?.detail ?? `HTTP ${res.status}`;
-      return { ok: false, data: null, error: detail };
+      const detail = (data as { detail?: unknown } | null)?.detail;
+      return { ok: false, data: null, error: failureWords(res.status, detail) };
     }
     return { ok: true, data };
   } catch {
-    return { ok: false, data: null, error: "network error" };
+    return { ok: false, data: null, error: NO_ANSWER };
   }
 }
 
@@ -61,13 +61,13 @@ async function deleteJSON(
     const res = await fetch(`/api/whatsapp/${path}`, { method: "DELETE" });
     if (!res.ok) {
       const data = (await res.json().catch(() => null)) as {
-        detail?: string;
+        detail?: unknown;
       } | null;
-      return { ok: false, error: data?.detail ?? `HTTP ${res.status}` };
+      return { ok: false, error: failureWords(res.status, data?.detail) };
     }
     return { ok: true };
   } catch {
-    return { ok: false, error: "network error" };
+    return { ok: false, error: NO_ANSWER };
   }
 }
 

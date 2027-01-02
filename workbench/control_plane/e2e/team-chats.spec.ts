@@ -1334,3 +1334,26 @@ test.describe("the files of an export", () => {
     expect(run.tries).toEqual([]);
   });
 });
+
+/** Task 7466: at 390 px the line under a photo read "Farid Khan, 31 Dec 2026, 9:1…". */
+test("the tab Files shows the whole time under a photo on a phone", async ({ page }) => {
+  const file = (n: number, sender: string, kind: string, mime: string) => ({
+    id: `f${n}`, message_id: `m${n}`, state: "stored", kind, mime, size: 48_000, name: null, sender,
+    sent_at: "2026-12-31T03:46:00Z",
+  });
+  const LONG = "Venkataramana Subrahmanyam Krishnamoorthy";
+  const files = [file(1, "Farid Khan", "image", "image/png"), file(2, LONG, "image", "image/png"),
+    file(3, LONG, "document", "application/pdf")];
+  await openTeamChats(page);
+  await page.route("**/api/team-chats/*/files?**", (route) => route.fulfill({ json: { files, more: false } }));
+  await page.reload();
+  await page.getByRole("tab", { name: "Files" }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const lines = page.locator("li p").filter({ hasText: /31 Dec/ });
+  await expect(lines).toHaveCount(3);
+  for (const line of await lines.all()) {
+    await expect(line).toHaveText(/\d:\d\d/);
+    expect(await line.evaluate((p) => p.scrollWidth <= p.clientWidth)).toBe(true);
+  }
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/files-390.png` });
+});
