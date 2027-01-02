@@ -178,6 +178,11 @@ _PACKAGE_FIELDS = (
     "tool with the record sheet, and moves this row."
 )
 
+#: OI-6b-5a: the picture of a product, dark behind CRM_QUOTES_ORGS.
+_PICTURES = (
+    "OI-6b-5a: the picture of a product (organization_identity.md §4a). It is a file that a "
+    "member picks on the Products tab, and the chat takes no file for it."
+)
 #: WS-OPS OPM-1b: the dark catalog product, behind CRM_PRODUCTS_ORGS.
 _PRODUCTS = (
     "WS-OPS OPM-1b: the dark catalog product (operations_apps.md §5.1). CRX 10f-1 "
@@ -500,6 +505,10 @@ CRM = App(
         # CRX 10f-3: dark behind CRM_QUOTES_ORGS, so its tool is in the pack crm-quotes.
         Route("PATCH", "/crm/products/{product_id}", "crm_set_product_tax", "B",
               off_door=_DOOR_WRITE),
+        # ── product_pictures.py (OI-6b-5a, dark behind CRM_QUOTES_ORGS) ──
+        Route("PUT", "/crm/products/{product_id}/picture", "", "X", reason=_PICTURES),
+        Route("GET", "/crm/products/{product_id}/picture", "", "X", reason=_PICTURES),
+        Route("DELETE", "/crm/products/{product_id}/picture", "", "X", reason=_PICTURES),
         # ── prices.py (CRX 10f-1, dark behind CRM_PRICES_ORGS, the pack crm-prices) ──
         Route("GET", "/crm/prices", "crm_list_prices", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/prices", "crm_add_price", "B", off_door=_DOOR_WRITE),

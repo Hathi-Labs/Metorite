@@ -218,6 +218,11 @@ turns it off. `--stop` and `--down` stop it with the stack.
   runner applies the patch of task 5552
   (`apps/services/customer_console/customer_console/litellm_gemini4.py`). When
   LiteLLM fixes it, the patch reports `native` and does nothing.
+- **The tier names.** LiteLLM also drops the thought signatures when it reads a
+  tier name such as `tier-balanced`, because that name holds no "gemini". The
+  runner tells LiteLLM which tiers point to a Gemini model. A tier of another
+  vendor still loses the signatures, as it must. The model log shows
+  `the signatures of the tier names: patched`.
 - **Python 3.12.** LiteLLM has no wheels for Python 3.14, so the router runs on
   3.12. `uv` downloads it on the first start.
 - **The log** is `.dev_up/model.log`: `bash scripts/dev_up.sh --logs model`.

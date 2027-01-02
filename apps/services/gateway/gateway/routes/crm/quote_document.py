@@ -15,6 +15,10 @@ the place of supply. ⚠️ Never read the ``gst_rate`` of a product here.
 (OI-6b-1). A column that is off has no head and no value in the source. ⚠️ The discount
 prints while one line has a discount, because the amounts would not add up without it.
 
+**The pictures.** *pictures* holds the bytes of the picture of a product, by its id
+(OI-6b-5b). ``quotes.py`` reads them only while the column is on. With none, the page has
+no such column.
+
 **The layout.** ``details["format"]["layout"]`` is one of three (OI-6b-2). It changes sizes
 and room only, so each one prints the same words.
 
@@ -154,18 +158,25 @@ def _blocks(details: Mapping[str, Any]) -> list[dict[str, str]]:
     return [{"title": title, "text": text} for title, text in said if text]
 
 
-def _hidden(quote: Mapping[str, Any], details: Mapping[str, Any]) -> frozenset[str]:
+def _hidden(quote: Mapping[str, Any], details: Mapping[str, Any],
+            pictures: Mapping[str, bytes]) -> frozenset[str]:
     """The columns that the page leaves out."""
     off = {key for key, said in details["format"].items() if said == HIDE}
+    if not pictures:
+        off.add("picture")
     if any(x["kind"] == "item" and x["discount_bp"] for x in quote["lines"]):
         off.discard("discount")
     return frozenset(off)
 
 
 def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
-                 logo: bytes | None) -> dict[str, Any]:
+                 logo: bytes | None, pictures: Mapping[str, bytes] | None = None) -> dict[str, Any]:
     """The layout of *quote*, an answer of ``quotes.quote_out`` whose state is ``priced``."""
-    currency, off = quote["currency"], _hidden(quote, details)
+    products = {x["product_id"] for x in quote["lines"] if x["kind"] == "item"}
+    pictures = {key: data for key, data in (pictures or {}).items() if key in products}
+    currency, off = quote["currency"], _hidden(quote, details, pictures)
+    if "picture" in off:
+        pictures = {}
 
     def shown(row: dict[str, str]) -> dict[str, str]:
         return {key: text for key, text in row.items() if key not in off}
@@ -178,7 +189,8 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
             continue
         count += 1
         lines.append(shown({
-            "kind": "item", "no": str(count), "name": x["name"] or "",
+            "kind": "item", "no": str(count),
+            "picture": x["product_id"] if x["product_id"] in pictures else "", "name": x["name"] or "",
             "hsn_sac": x["hsn_sac"] or "", "qty": _grouped(x["qty"]),
             "unit": x["unit"] or "", "price": _grouped(x["price"]),
             "discount": _percent(x["discount_bp"]), "amount": _grouped(x["amount"])}))
@@ -193,10 +205,11 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
         "title": "Quotation",
         "running": f"Quotation{number}, version {quote['version']}",
         "logo": logo,
+        "pictures": pictures,
         "seller": _seller(details),
         "facts": [{"label": k, "value": v} for k, v in facts if v],
         "parties": [p for p in parties if p],
-        "heads": shown({"no": "No.", "name": "Product", "hsn_sac": "HSN/SAC", "qty": "Quantity",
+        "heads": shown({"no": "No.", "picture": "Picture", "name": "Product", "hsn_sac": "HSN/SAC", "qty": "Quantity",
                   "unit": "Unit", "price": f"Price ({currency})", "discount": "Discount",
                   "amount": f"Amount ({currency})"}),
         "lines": lines,

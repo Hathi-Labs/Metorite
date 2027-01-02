@@ -1874,7 +1874,7 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 | Tool | Inputs | Reads | Filter | Rows | Output of each row |
 |---|---|---|---|---|---|
 | `bc_companies` | none | API `companies` | The allow-list | All allowed | `name`, `display_name`, and `open: true`. The answer also has `mode`, `bc_version` and `program_version` |
-| `bc_customers` | `company`, `query`, `limit` (50 or fewer) | API `customers` | `contains(displayName,'<q>') or startswith(number,'<q>')` | `limit` | `number`, `name`, `balance_due`, `credit_limit`, `currency`, `blocked` |
+| `bc_customers` | `company`, `query`, `limit` (50 or fewer) | API `customers` | With `query`, two reads: `startswith(number,'<q>')`, then `contains(displayName,'<q>')` | `limit` | `number`, `name`, `balance_due`, `credit_limit`, `currency`, `blocked` |
 | `bc_vendors` | `company`, `query`, `limit` | API `vendors` | As `bc_customers` | `limit` | `number`, `name`, `balance`, `currency`, `blocked` |
 | `bc_items` | `company`, `query`, `limit` | API `items` | As `bc_customers` | `limit` | `number`, `name`, `inventory`, `unit_price`, `unit_cost`, `base_unit` |
 | `bc_gl_entries` | `company`, `from_date` and `to_date`, or `document_no`. Optional: `accounts` (a list, 20 at most), `after` | API `generalLedgerEntries` | `postingDate` in the range, `documentNumber eq '<d>'`, and `accountNumber eq '<a>'` joined by `or` | 200 | `entry`, `date`, `document_type`, `document_no`, `account`, `description`, `debit`, `credit` |
@@ -1931,9 +1931,12 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 
 **The lines (BC-FIX R1).** `amount_excl_tax` is the line amount before the invoice discount. `net_excl_tax` and `net_incl_tax` are after all discounts (Microsoft, `netAmount`). So a sum of the lines uses the net fields. A line that comes twice gives `bc_unreadable`.
 
+**The query of a list tool (task 7240).** BC refuses an `or` over two fields, so `bc_customers`, `bc_vendors` and `bc_items` read two times. The rows of the number come first. A row that both reads find comes one time. `limit` holds for the sum, and `more` is true when a read or the sum is cut. A text of more than 20 characters is longer than a number, so it reads the names only. That a real BC accepts both filters is to confirm with the recorder, which sends a query to each tool. Fence: `test_a_query_finds_a_number_and_a_name_with_no_or_over_two_fields`. The fake server of the tests refuses such an `or` too.
+
 **A wrong or blank input (BC-FIX R1).** Both could turn a read of one customer into a read of all, so both are refused.
 
 - Each schema says `additionalProperties: false`. Metorite then refuses an input name that the schema does not have, and the program refuses it too. Without that line, both drop the name in silence.
+- The Tally tools have the same line since task 7279. Only `status` and `bc_companies` have no input, so a wrong name there is dropped and can lose no filter. Fence: `test_a_wrong_input_name_is_refused_before_any_read`.
 - A text input with nothing in it is refused. A blank `company` and an empty `query` count as not given.
 - An empty list in `accounts` is refused too.
 - Metorite refuses the call before the program sees it. The model then gets a short error with no input name, and it must read the schema again. Only a direct call gets the list of right names.
@@ -2041,7 +2044,7 @@ Each slice is AGENT-SAFE to build. The flag flip waits for the conditions of §3
 | BC-FIX R1 | 7227 | HIGH | One document by its number, `bc_totals`, `bc_document_lines`, the cursor, the cut reason and the list of accounts | `tally_bridge/bc/`, `tools/base.py`, `recorder/`, the fake, this file | A day with 500 orders gives the exact sum with `complete: true`. A number gives one row. A cut list with `after` gives each row once. Each request is a GET | `test_bc_finance.py`, `test_bc_tools.py`, `test_bc_fixtures.py` | `bc_enabled` |
 | BC-OP-BJ4 | 5907 | LOW | Bjain's OData port is 1095. The default stays 7048 | `tests/unit/test_bc_settings.py`, `tests/unit/test_bc_setup.py`, `tests/unit/test_bc_reader.py`, this file | The settings, the setup save and the reader work on port 1095. The note hides for 1095 | The `test_bjain_port_1095_*` cases | None |
 
-**The go-live walk (task 7229).** A connector goes live for a customer only after a walk on production passes. A person asks 5 real questions in chat. The customer or a named person checks each figure in the books program. Each figure must be equal, or the chat must say that its figure is a part, and why. The checklist is on task 5610. **Advisory.** `evals/bc_finance` (its README) asks 17 such questions against invented books before the walk.
+**The go-live walk (task 7229).** A connector goes live for a customer only after a walk on production passes. A person asks 5 real questions in chat. The customer or a named person checks each figure in the books program. Each figure must be equal, or the chat must say that its figure is a part, and why. The checklist is on task 5610. **Advisory.** `evals/bc_finance` (its README) asks 20 such questions against invented books before the walk.
 
 **The daily count of answers (task 7239).** The box counts each call of a local connector by one word: whole, cut, a failure kind, or other. It is off unless `CONNECTOR_HEALTH_ORGS` names the org. It keeps no text. A day with no count reads "not measured", never zero. `not_connected` counts each agent run that left a connector out, and it also needs `CONNECTED_SYSTEMS_ORGS`. A connector that attached from memory (`MCP_LINK_LAZY_ORGS`) counts there when its late connect fails, once for each run. That count does not need `CONNECTED_SYSTEMS_ORGS` (task 7327, `test_connector_health_lazy.py`). The sender and the console block come after the usage work of task 7054. Fence: `tests/unit/test_connector_health.py`.
 

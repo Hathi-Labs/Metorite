@@ -215,7 +215,7 @@ describe("both composers act in the chosen mailbox (D-EM-20)", () => {
       // the direct send of the files of an IMAP mailbox. Task 7503: the list
       // is the one of the press.
       expect(src).toMatch(/stale\.length > 0(?: \|\| !isLive\(\))?\) \{/);
-      expect(src).toMatch(/await sendDraft\(fromId, saved\.id\);\s*if \(stale\.includes\(saved\.id\)\)[^;]*;\s*dropDrafts\(stale\);/);
+      expect(src).toMatch(/await sendDraft\(fromId, saved\.id\);\s*if \(stale\.includes\(saved\.id\)\)[^;]*;\s*dropDrafts\(stale, true\);/);
       expect(src).toContain("dropStaleDrafts();");
       // The direct path returns before the send runs, so it deletes none.
       expect(src).not.toMatch(/sendEmail\([\s\S]{0,400}dropStaleDrafts/);

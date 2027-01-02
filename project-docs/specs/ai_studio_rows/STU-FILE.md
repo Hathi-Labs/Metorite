@@ -20,7 +20,7 @@ Verified against code at `9e9466147b` (`origin/stu-landing`), 2026-12-09. Task 5
 - A screen then puts a `File` in `door.run` args. `realDoor.ts` sends `JSON.stringify(body)`, so the gateway gets `{}`.
 - The store takes only `{"id": "<file uuid>"}` (`studio_fields._file`). The id must name a row of `studio_record_files` (D13b-2, `objects_store._check_files`).
 - A create that names a file id gets 422 (`objects_store._refuse_files_on_create`), because `record_id` is NOT NULL with a foreign key.
-- No route takes the bytes of a file. `files_store.put_file` has one caller, the render of D13c.
+- No route takes the bytes of a file. `files_store.put_file` has two callers: the render of D13c, and the picture of a product (OI-6b-5a).
 - The preview gives each file field a fake value. `sampleRows.one()` gives a fake UUID, and `makeRefusingDoor` gives `sample-<key>-<n>.pdf`.
 - `ai_studio.md` §19.6 said "A `file` field holds an `attachments` id". That was stale. The id is a `studio_record_files` id (migration 523). This row corrects the line.
 

@@ -286,7 +286,7 @@ def test_a_body_of_another_shape_is_refused(bad: Any) -> None:
     "not json", 7, [], {"premises": 7}, {"company": {"legal_name": 7}},
     {"company": {"new_field": "x"}}, {"new_group": {}}, {"premises": ["x"]},
     {"defaults": {"validity_days": "x"}}, {"defaults": 7}, {"format": {"unit": "no"}},
-    {"format": {"picture": "show"}}, {"tax": {"mode": "igst"}}, {"tax": {"rate": "18"}},
+    {"format": {"image": "show"}}, {"tax": {"mode": "igst"}}, {"tax": {"rate": "18"}},
 ])
 def test_a_stored_value_of_another_shape_raises(value: Any) -> None:
     row = SimpleNamespace(value=value, updated_by="a@b.c", updated_at=datetime.now(UTC))
@@ -303,7 +303,8 @@ def test_a_stored_value_with_a_missing_field_reads_it_as_empty() -> None:
 
 
 def test_a_column_shows_until_an_admin_turns_it_off() -> None:
-    shown = {"layout": "standard", "hsn_sac": "show", "unit": "show", "discount": "show"}
+    shown = {"layout": "standard", "hsn_sac": "show", "unit": "show", "discount": "show",
+             "picture": "hide"}
     assert store.empty_doc()["format"] == shown
     row = SimpleNamespace(value={"format": {"unit": "hide"}}, updated_by="a@b.c",
                           updated_at=datetime.now(UTC))
@@ -386,6 +387,15 @@ def test_the_row_holds_the_columns_only_when_one_is_off(api: Any) -> None:
     assert api.client.get(PATH).json()["details"]["format"]["unit"] == "hide"
     back = _put(api, _doc(), off.json()["updated_at"])
     assert back.json()["changed"] and "format" not in api.db.row.value
+
+
+def test_the_row_holds_the_pictures_only_while_they_are_on(api: Any) -> None:
+    """A process before OI-6b-5b refuses the field. Mutation: write the usual one too."""
+    first = _put(api, _doc(format={"picture": "show"}))
+    assert first.status_code == 200 and api.db.row.value["format"]["picture"] == "show"
+    off = _put(api, _doc(format={"unit": "hide"}), first.json()["updated_at"])
+    assert off.status_code == 200 and "picture" not in api.db.row.value["format"]
+    assert api.client.get(PATH).json()["details"]["format"]["picture"] == "hide"
 
 
 def test_the_row_holds_the_layout_only_when_it_is_not_the_usual_one(api: Any) -> None:

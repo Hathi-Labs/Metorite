@@ -223,6 +223,37 @@ SELECT DISTINCT m.lid
  ORDER BY m.lid
 """
 
+#: The same for the phones that ONE group shows, because that group can be the only
+#: proof of who a person is where WhatsApp hides the phone. With a new list in
+#: ``:phones`` and ``:lids`` it gives the persons whom the list no longer shows with
+#: the same phone. Such a person can also be an earlier owner of the number, and then
+#: the match was right. Nobody can tell, so the match ends and an admin looks again.
+_GROUP_OUTVOTED_SQL = f"""
+SELECT DISTINCT m.lid
+  FROM team_channel_participants s
+  JOIN whatsapp_member_links l
+    ON l.organization_id = s.organization_id
+   AND l.status = 'active'
+   AND l.wa_id = s.address
+   AND (l.wa_lid IS NULL OR l.wa_lid = s.wa_lid)
+  JOIN team_chat_member_matches m
+    ON m.organization_id = s.organization_id
+   AND m.lid = s.wa_lid
+  JOIN app_user u
+    ON u.id = m.user_id
+   AND u.organization_id = m.organization_id
+ WHERE s.organization_id = {_BOUND_ORG}
+   AND s.channel_id = CAST(:cid AS uuid)
+   AND s.address_kind = 'wa_id'
+   AND s.left_at IS NULL
+   AND lower(u.email) <> lower(l.member_email)
+   AND (CAST(:phones AS text[]) IS NULL
+        OR NOT EXISTS (
+            SELECT 1 FROM unnest(CAST(:phones AS text[]), CAST(:lids AS text[])) n(phone, lid)
+             WHERE n.phone = s.address AND n.lid = s.wa_lid))
+ ORDER BY m.lid
+"""
+
 _FORGET_SQL: tuple[str, ...] = (
     f"UPDATE team_chat_member_matches SET set_by = NULL "
     f"WHERE organization_id = {_BOUND_ORG} AND set_by = CAST(:uid AS uuid)",
@@ -295,6 +326,11 @@ async def keep(db: Any, channel_id: Any, asked_at: Any, people: People | None) -
     await db.execute(text(_TURN_SQL))
     await store.lock_channel(db, cid)
     fresh = await wa_link.people_heard(db, cid, asked_at, whole=people is not None)
+    if fresh and people is not None:
+        # The people who leave can be the proof of who they are in another group.
+        shown = [(phone, lid) for phone, lid in people if phone]
+        await _end_outvoted(db, _GROUP_OUTVOTED_SQL, {
+            "cid": cid, "phones": [p for p, _ in shown], "lids": [lid for _, lid in shown]})
     changed = fresh and people is not None and await store.set_people(db, cid, people)
     if fresh and people is not None:
         await db.execute(text(_KEEP_ACCOUNT_SQL), {"cid": cid, "at": asked_at})
@@ -304,6 +340,12 @@ async def keep(db: Any, channel_id: Any, asked_at: Any, people: People | None) -
     _log.info("team_chats.people", channel_id=cid, known=people is not None,
               fresh=fresh, changed=bool(changed), people=len(people or ()))
     return bool(fresh) and people is not None
+
+
+async def take_turn(db: Any) -> None:
+    """Take the turn of the org, for a caller that locks a link code before it
+    knows whose links go. :func:`before_unlink` takes it again, and that is free."""
+    await db.execute(text(_TURN_SQL))
 
 
 async def before_remove(db: Any) -> None:
@@ -316,15 +358,27 @@ async def before_remove(db: Any) -> None:
 
 async def before_unlink(db: Any, email: str) -> None:
     """End each match and each guest mark that the verified links of this member
-    outvote, before the links go (tasks 7246 and 7415). Else the person who
-    leaves counts as the member of an old wrong match, and a tag run opens with
-    the access of that member. The group then pauses until an admin looks again.
+    outvote, before a link goes (tasks 7246, 7415 and 7530). Else that person
+    counts as the member of an old wrong match, and a tag run opens with the
+    access of that member. The group then pauses until an admin looks again.
 
-    The caller writes no ``app_user`` row of the member before this call, because
-    a match takes the turn first and the row of the member after it."""
+    The caller writes no ``app_user`` row of the member, and locks no link of the
+    org, before this call. A match and a removal take the turn first."""
     await before_remove(db)
-    rows = (await db.execute(text(_OUTVOTED_SQL), {
-        "email": (email or "").strip().lower()})).all()
+    await _end_outvoted(db, _OUTVOTED_SQL, {"email": (email or "").strip().lower()})
+
+
+async def before_group_goes(db: Any, channel_id: str) -> None:
+    """The same for a group, before its link ends or its people go (task 7555).
+    The caller holds no lock of a channel yet."""
+    await before_remove(db)
+    await _end_outvoted(db, _GROUP_OUTVOTED_SQL, {
+        "cid": channel_id, "phones": None, "lids": None})
+
+
+async def _end_outvoted(db: Any, found: str, params: dict[str, Any]) -> None:
+    """End each match that *found* gives. Each group with the person pauses."""
+    rows = (await db.execute(text(found), params)).all()
     for lid in [str(row[0]) for row in rows]:
         channels = await store.lock_channels_of(db, lid)
         await db.execute(text(_UNMATCH_SQL), {"lid": lid})

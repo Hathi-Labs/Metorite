@@ -181,7 +181,7 @@ SELECT l.id::text              AS id,
        l.organization_id::text AS organization_id,
        o.display_name          AS organization_name,
        l.status, l.linked_at, l.is_current, l.code_expires_at, l.wa_id,
-       {consent.yes_sql("l")} AS nudges
+       {consent.binding_yes_sql("l")} AS nudges
   FROM whatsapp_member_links l
   JOIN organization o ON o.id = l.organization_id
  WHERE l.organization_id = CAST(:org AS uuid)
@@ -340,7 +340,8 @@ async def get_whatsapp_link(
     number = await number_of(org)
     async with tenant_session() as db:
         rows = (
-            await db.execute(text(_MY_LINKS_SQL), {"org": org, "email": email})
+            await db.execute(text(_MY_LINKS_SQL), {
+                "org": org, "email": email, "team": team_number_allowed(org)})
         ).mappings().all()
     return LinkState(
         enabled=number is not None,
@@ -445,13 +446,18 @@ async def remove_whatsapp_link(
 
     A link of another member and a link of another org both answer 404, with the
     same words as an id that does not exist."""
+    from gateway.team_channels import people
+
     email = _member(user)
     org = _open_org()
     async with tenant_session() as db:
+        # The link is also the proof of who a person in a group is (task 7530).
+        await people.before_unlink(db, email)
         await db.execute(text(_LOCK_SQL), {"org": org, "email": email})
         gone = (await db.execute(text(_REMOVE_SQL), {
             "id": str(link_id), "org": org, "email": email})).first()
-    if gone is None:
-        raise HTTPException(status_code=404, detail=NO_SUCH_LINK_DETAIL)
+        if gone is None:
+            # Inside the session, so a 404 also keeps each match as it was.
+            raise HTTPException(status_code=404, detail=NO_SUCH_LINK_DETAIL)
     _log.info("whatsapp_channel.link_removed", organization_id=org, link_id=gone[0])
     _audit(email=email, org=org, link_id=gone[0], action="removed", payload={"via": "app"})

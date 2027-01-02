@@ -154,7 +154,7 @@ const popOutHandOver = () => between(popOut(), "const handOver: Promise<DraftHan
 const composeOpen = () => between(compose, "    setTo(defaultTo);", "}, [open]);");
 /** The apply of the hand-over in the open of ComposePanel. */
 const handOverApply = () =>
-  between(composeOpen(), "autosave.after(handOver, ({ draftId, draftHasFile }) => {", "staleDraftsRef.current = [];");
+  between(composeOpen(), "autosave.after(handOver, ({ draftId, draftHasFile, files, left }) => {", "staleDraftsRef.current = openedStale;");
 /** The write of `lastSaveRef` in a scheduled save (EM-G3c-3 review round 1). */
 const RECORD_SAVE =
   "lastSaveRef.current = recordSave(lastSaveRef.current, { session, from: savingFrom, id: saved.id });";
@@ -793,8 +793,9 @@ describe("email-autosave-flush: each composer flushes on a close, a switch and a
       const ended = between(scheduledRun(src), guard, "return;");
       expect(ended, name).toContain("if (!stale.includes(saved.id)) dropDrafts(stale);");
       expect(ended, name).toContain(RECORD_SAVE);
-      // The list empties in place, so no draft is deleted twice.
-      expect(src, name).toContain("for (const id of list.splice(0)) void deleteEmail(id);");
+      // `takeStale` empties the list in place, so no draft is deleted twice.
+      // A continued draft stays on it until the mail went out (task 7413).
+      expect(src, name).toContain("for (const id of takeStale(list, sent)) void deleteEmail(id);");
     }
   });
 
@@ -846,7 +847,7 @@ describe("email-autosave-flush: each composer flushes on a close, a switch and a
       /\{ session: replySessionRef\.current, draftId: draftIdRef\.current \},\s*lastSaveRef\.current,/,
     );
     expect(handOver).toContain(
-      "return { draftId: kept, draftHasFile: kept ? replyHasFileRef.current : undefined };",
+      "return { draftId: kept, draftHasFile: kept ? replyHasFileRef.current : undefined, files, left: continuedOf(stale) };",
     );
     expect(popOutDefaults()).toMatch(/^\s*handOver,$/m);
     // The drafts of an old mailbox go only once the new mailbox holds the
@@ -1418,7 +1419,7 @@ describe("email-popout-handover: the record of the hand-over (review round 1)", 
     }
     // The chain applies the hand-over. A `.then` of the promise would apply
     // it outside the order of the chain.
-    expect(composeOpen()).toContain("autosave.after(handOver, ({ draftId, draftHasFile }) => {");
+    expect(composeOpen()).toContain("autosave.after(handOver, ({ draftId, draftHasFile, files, left }) => {");
     expect(composeOpen()).not.toContain("handOver.then(");
   });
 

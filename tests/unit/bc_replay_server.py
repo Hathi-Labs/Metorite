@@ -4,7 +4,8 @@
 each GET from the files that ``recorder/record_bc.py`` wrote. It matches the
 path as the reader sends it, and ``$skiptoken`` and ``$skip``, and nothing else of the
 query, because a recorded filter is scrubbed. Two calls can read one entity
-with two filters, so the answers of the call that runs now come first.
+with two filters, so the answers of the call that runs now come first. One
+call can do that too (a query), so its answers come in the order of the recording.
 
 ``replay`` runs each recorded tool call against it.
 """
@@ -78,19 +79,22 @@ class ReplayBc(FakeBc):
         self.facts, documents = load(folder, label)
         self.call = 0
         self.recorded: dict[tuple[bytes, str], dict[str, Any]] = {}
-        self.by_call: dict[tuple[int, tuple[bytes, str]], dict[str, Any]] = {}
+        self.by_call: dict[tuple[int, tuple[bytes, str]], list[dict[str, Any]]] = {}
         for document in documents:
             if document.get("variant"):  # the ``eq`` read is a fact, not a replay
                 continue
             path, _, query = document["request"].partition("?")
             self.recorded.setdefault(_key(path, query), document)
-            self.by_call.setdefault((document.get("call", -1), _key(path, query)), document)
+            self.by_call.setdefault((document.get("call", -1), _key(path, query)), []).append(document)
         return self
 
     def _route(self, request: Request, raw_query: str) -> Response:
         raw_path = request.scope.get("raw_path", b"").decode("latin-1")
         key = _key(raw_path, raw_query)
-        found = self.by_call.get((self.call, key)) or self.recorded.get(key)
+        mine = self.by_call.get((self.call, key))
+        if mine and len(mine) > 1:  # the last answer stays for a read that comes again
+            mine = [mine.pop(0)]
+        found = mine[0] if mine else self.recorded.get(key)
         if found is None:
             return Response(status_code=404)
         body = found["body"]

@@ -266,5 +266,5 @@ def build_read_server(
         return await guarded(settings, "find_ledgers", work, company=company)
 
     register_report_tools(mcp, reader, settings, copy)
-    _compact_schemas(mcp)
+    _compact_schemas(mcp, strict=True)
     return mcp

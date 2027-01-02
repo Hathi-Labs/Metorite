@@ -80,6 +80,15 @@ SELECT member_email FROM whatsapp_member_links
  WHERE organization_id = CAST(:org AS uuid) AND wa_id = :wa AND status = 'active'
 """
 
+#: The members whose links :data:`_REVOKE_SQL` ends. The address can have a link
+#: with an older number, and that link can be of another member.
+_GOING_SQL = """
+SELECT DISTINCT lower(member_email) FROM whatsapp_member_links
+ WHERE organization_id = CAST(:org AS uuid) AND status = 'active'
+   AND (wa_id = :wa OR (device_jid = :device AND sender_id = :sid))
+ ORDER BY 1
+"""
+
 #: The phone or the address of the member had another link in this org.
 _REVOKE_SQL = """
 UPDATE whatsapp_member_links
@@ -150,6 +159,8 @@ async def take(org: str, body: dict[str, Any], at: datetime) -> tuple[str, str]:
 
 
 async def _link(org: str, body: dict[str, Any]) -> tuple[str, str]:
+    from gateway.team_channels import people
+
     device, sender, wa_id = body["device"], body["sender_id"], body["phone"]
     key = message_key(org, device, sender, body["id"])
     mine = [lk for lk in await links_of(org, device, wa_id) if lk["sender_id"] == sender]
@@ -163,6 +174,8 @@ async def _link(org: str, body: dict[str, Any]) -> tuple[str, str]:
         if code is None or inbound.is_limited(wa_id):
             return kept, "link_refused"
         await db.execute(text(inbound._PHONE_LOCK_SQL), {"wa": wa_id})
+        # Before the lock of the code, as in a removal (``people.before_unlink``).
+        await people.take_turn(db)
         row = (await db.execute(text(_PENDING_SQL), {
             "org": org, "h": code_hash(code)})).mappings().first()
         if row is None:
@@ -173,6 +186,8 @@ async def _link(org: str, body: dict[str, Any]) -> tuple[str, str]:
         if any(str(o[0]).strip().lower() != email for o in others):
             return kept, "link_other_person"
         params = {"org": org, "wa": wa_id, "device": device, "sid": sender}
+        for going in (await db.execute(text(_GOING_SQL), params)).scalars().all():
+            await people.before_unlink(db, going)
         await db.execute(text(_REVOKE_SQL), params)
         await db.execute(text(_ACTIVATE_SQL), {"id": row["id"], **{
             k: v for k, v in params.items() if k != "org"}})

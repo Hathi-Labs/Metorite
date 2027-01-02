@@ -10210,6 +10210,12 @@ each drop in the UI. An agent never drops the records of a live org.
    - It writes one audit line with the admin, the time and the counts.
    - The sync of the org stops before the delete, and it does not start
      again until a new connection.
+   - **The lock order (tasks 7428 and 7491).** It locks the connect lock, then
+     the row of `crm_settings`, then the tables. An action that locks a CRM
+     row and then writes another one takes the settings row `FOR SHARE`
+     first. These are a tag write, a restore, a merge and its Undo, and each
+     write of an import with its clean-up. Without it, the two can stop each
+     other (40P01). Fence: `test_crm_reset_locks_r8.py`.
 
 7. **Words.** The hub and the dialog say what each action does in one
    sentence. "Disconnect" says that the records stay, and that they stop

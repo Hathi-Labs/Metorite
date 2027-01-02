@@ -11255,8 +11255,8 @@ not an agent.**
     `POST /agent/run` and `POST /agent/run/async` drop a signed-in member's
     body claim (`_drop_identity_claims` in `routes/agent.py`). The two sync
     doors keep a claim of the member's own address, set to the session's
-    address. A service caller keeps its claim. `POST /agent/webhook/{source}` spreads the signed
-    sender's payload. Since H-438 (2026-11-07, task 1127), `POST /pull`
+    address. A service caller keeps its claim. `POST /agent/webhook/{source}` puts the
+    signed sender's payload under one key (task 7476). Since H-438 (2026-11-07, task 1127), `POST /pull`
     calls the same helper before its Mem0 read.
   - The Control Plane chat proxy builds its own payload with no member, so a
     browser cannot choose one. Since H-337 the three `/agent/run*` doors take
@@ -11292,8 +11292,8 @@ not an agent.**
     browser path, the Control Plane chat proxy, cannot name a member.
   - H-337 closed the three `/agent/run*` doors, and H-165 Slice A made the
     tool send the proven member. H-165 Slice B (2026-11-05) closed the
-    webhook door: `_webhook_run_payload` removes `user_email` and `user_id`,
-    so a webhook run has no member. Fence: `test_webhook_run_memberless.py`.
+    webhook door: `_webhook_run_payload` keeps the words of the sender under
+    `event_data`, so a webhook run has no member. Fence: `test_webhook_run_memberless.py`.
 - Fences: `tests/unit/test_decide_tool.py` (hermetic, because no SQL runs on
   this path), `test_core_tool_floor.py::test_floor_includes_decide` and
   `test_tool_schema_diet.py`.

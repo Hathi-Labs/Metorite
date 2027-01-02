@@ -33,7 +33,7 @@ real Postgres. ``src/lib/taskCard.test.ts`` holds the client half.
 
 from __future__ import annotations
 
-from datetime import date, datetime, time
+from datetime import UTC, date, datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -61,10 +61,32 @@ def local_date(tz_name: Any, at: datetime) -> date:
     return at.astimezone(ZoneInfo(zone_name(tz_name))).date()
 
 
+#: ``due_at`` can hold any instant of the years 1 to 9999, and a zone or a next
+#: day then leaves the calendar of Python, a 500 for each reader. An instant
+#: outside these two counts as the nearer one. The years are not the 1900 to
+#: 2999 of the plan door, because a line must say the true day of an old row.
+#: The driver gives ``-infinity`` and ``infinity`` as the first and the last
+#: instant of Python, with no zone.
+FIRST_INSTANT = datetime(2, 1, 1, 12, tzinfo=UTC)
+LAST_INSTANT = datetime(9998, 12, 31, 12, tzinfo=UTC)
+
+
+def inside(at: datetime) -> datetime:
+    """*at*, or the nearer of the two instants above. No zone reads as UTC."""
+    known = at if at.tzinfo else at.replace(tzinfo=UTC)
+    return min(max(known, FIRST_INSTANT), LAST_INSTANT)
+
+
+def day_of(tz_name: Any, at: datetime) -> date:
+    """:func:`local_date` of a STORED instant, which can sit at the end of the
+    calendar. It never raises."""
+    return local_date(tz_name, inside(at))
+
+
 def is_overdue(due: datetime, tz_name: Any, today: date) -> bool:
-    """True when the local date of *due* is before *today*, the member's own
-    date in the same zone. The one rule of this module."""
-    return local_date(tz_name, due) < today
+    """True when the local date of *due*, a stored instant, is before *today*,
+    the member's own date in the same zone. The one rule of this module."""
+    return day_of(tz_name, due) < today
 
 
 def day_start(tz_name: Any, at: datetime) -> datetime:

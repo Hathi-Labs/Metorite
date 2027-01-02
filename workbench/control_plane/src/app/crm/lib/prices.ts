@@ -8,6 +8,7 @@
  * (`CRM_PRICES_ORGS` and `CRM_PRODUCTS_ORGS`).
  */
 
+import { base64Of } from "./base64Of";
 import { call, CrmError } from "./api";
 
 /** One catalog product, as `GET /crm/products` gives it. */
@@ -19,7 +20,12 @@ export type CatalogProduct = {
   gst_rate: string | null;
   unit: string | null;
   updated_at: string;
+  /** The picture of the product (OI-6b-5a). Absent in the answer of a change, and while the quotes are off. */
+  picture?: ProductPicture | null;
 };
+
+/** The picture of a product: no bytes. Each new file has a new id. */
+export type ProductPicture = { id: string; name: string };
 
 /** One price, as `/crm/prices` gives it. `amount` is a decimal text, as `1250.50`. */
 export type Price = {
@@ -164,6 +170,24 @@ export function changeTax(draft: TaxDraft): Promise<CatalogProduct> {
     method: "PATCH",
     body: JSON.stringify({ updated_at: draft.base.updated_at, ...taxChanges(draft) }),
   });
+}
+
+const picturePath = (productId: string) => `/products/${encodeURIComponent(productId)}/picture`;
+
+/** Where the page reads a picture. A new file has a new id, so the browser never shows the old one. */
+export function pictureSrc(productId: string, picture: ProductPicture): string {
+  return `/api/crm${picturePath(productId)}?v=${encodeURIComponent(picture.id)}`;
+}
+
+/** Add the picture of a product, or replace it. */
+export async function setPicture(productId: string, file: File): Promise<ProductPicture | null> {
+  const body = JSON.stringify({ data: await base64Of(file), name: file.name });
+  return (await call<{ picture: ProductPicture | null }>(picturePath(productId), { method: "PUT", body })).picture;
+}
+
+export async function removePicture(productId: string): Promise<null> {
+  await call(picturePath(productId), { method: "DELETE" });
+  return null;
 }
 
 /** The product of now in a 409 `product_changed`, or null for each other refusal. */
