@@ -991,7 +991,8 @@ last three read one fixture, and the R8 file holds its form equal to a real repl
 
 ### 6.11 A new report starts from a question (EM-13c, owner, 2026-12-30)
 
-**The read, in one line.** A member picks a question, and the report is there.
+**The read, in one line.** A member picks a question, and the report shows when it
+has what the question needs: a project, a person, or nothing more.
 
 It is behind `PROJECTS_PLAN_VIEW_ORGS`. It changes the browser only. The saved
 config, the routes and the chat stay as they are.
@@ -1001,19 +1002,20 @@ config, the routes and the chat stay as they are.
 1. **What do you want to know?** One row for each live template of §4, in the
    order of the server. A row shows the question, and the name under it. A
    template that is "coming soon" has no row.
-2. **Who is it about?** It shows only for a question that takes a person or a team.
+2. **Who is it about?** It is not there before a choice, and not for a question that
+   takes no person and no team. A report with no question has it.
 3. **Which work?** and **What time?**, as in §6.6 B.
 4. **Choose the parts yourself**, a fold with the tiles of §6.6 C. Its count is
    the number of parts in the report. It starts closed.
 
-**Before a choice.** "New report" asks for no preview. The preview says "Choose a
-question to see the report.", and Save is off. To open the fold is a choice too:
+**Before a choice.** When the questions are there, "New report" asks for no
+preview. The preview says "Choose a question to see the report.", and Save is off. To open the fold is a choice too:
 the report then has the default parts and no question.
 
 **A choice** brings the parts, the period and the name of the template. What the
-member chose before stays when the question can use it: a typed name, a project,
-and a person, a team or "Everyone". Parts and a period that the member changed
-go, because they belong to the last question. A second click on the same question
+member chose before stays when the scope of the template (§4) holds it. That is a
+project, and a person, a team or "Everyone". A typed name always stays. Parts and a
+period that the member changed go, because they belong to the last question. A second click on the same question
 changes nothing.
 
 A person or a team can turn a chosen part off (§5). With the fold closed, the
@@ -1022,15 +1024,18 @@ line that names the part stands under the fold.
 **The keyboard.** The list has one tab stop. The arrow keys move only the focus,
 and Space or Enter chooses. So a row on the way never drops the project.
 
-**A report that comes with a choice** shows its preview at once: one from the
-gallery, from a link, or from "Save as report" in Overview. The last one has no
-question, so its fold is open.
+**A report that comes with a choice** skips the question prompt: one from the
+gallery, from a link, or from "Save as report" in Overview. It still asks for a
+project or a person that its question needs. The last one has no question, so its
+fold is open.
 
 **The builder of before stays** for an edit of a saved report, with the flag off,
-and when the templates did not load. It also stays when the flag or the templates
-arrive after the member changed a choice.
+and when the templates did not load. It also stands while the flag or the templates
+load, with its preview. When they arrive, the question step replaces it, but only
+when the member changed no choice by then.
 
-**Fence.** `reportQuestions.test.ts`.
+**Fences.** `reportQuestions.test.ts` (the rules of a choice) and
+`e2e/report-question.spec.ts` (the clicks, the preview requests and a late answer).
 
 ### 6.12 The look back (EM-13d, owner, 2026-12-30)
 

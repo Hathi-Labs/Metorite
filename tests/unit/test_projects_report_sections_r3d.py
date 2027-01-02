@@ -48,6 +48,7 @@ from gateway.routes.projects import reports as rep
 from sqlalchemy import text
 
 from tests.unit._projects_clone import clone_url, module_clone
+from tests.unit.test_projects_report_sections_lockstep import LIVE_TEMPLATES
 
 _TENANT_URL = clone_url("report_sections_r3d")
 _projects_clone = module_clone("report_sections_r3d")
@@ -106,10 +107,7 @@ def test_t1_is_live_with_pulse_conflicts_and_rebalance() -> None:
     assert t1["scope_kinds"] == ["team", "project", "org"]
     assert "waits_for" not in t1
     live = [k for k, t in rep.TEMPLATES.items() if t["available"]]
-    assert live == [
-        "team_pulse", "my_day", "weekly_delivery", "project_status",
-        "one_on_one", "data_hygiene",
-    ]
+    assert live == LIVE_TEMPLATES
     assert rep.normalise_report_config({"template": "team_pulse"})["template"] == (
         "team_pulse"
     )
