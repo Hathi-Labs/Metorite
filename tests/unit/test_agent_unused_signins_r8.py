@@ -22,7 +22,8 @@ What it pins:
   access, writes nothing, and prints counts and organization ids only.
 
 Named mutations, each one turns a case red: drop ``renew`` from the
-``GREATEST`` or one line of its WHERE, drop ``last_used_at`` or
+``GREATEST`` or from ``never_used``, drop its connection, kind, ``used_at`` or
+``revoked_at`` line, read ``min`` for its ``max``, drop ``last_used_at`` or
 ``acted_at`` from the ``GREATEST``, read ``last_activity_at`` for the act, drop
 the lease from ``live_run_sql``, drop ``credential``, ``revoked_at`` or
 ``expires_at`` from the WHERE, and drop ``SET TRANSACTION READ ONLY``.
@@ -243,6 +244,25 @@ class TestTheRule:
         """A box gave longer tokens, and then it lowered the setting again."""
         _refresh(w, _signin(w, used=40), ends_in)
         assert await _counts(w) == {"live": 1, want: 1}
+
+    async def test_a_live_refresh_token_keeps_its_own_sign_in_only(self, w):
+        _signin(w, used=40)
+        _refresh(w, _signin(w, used=40), 20)
+        assert await _counts(w) == {"live": 2, "keep": 1, "over": 1}
+
+    async def test_the_last_of_two_live_refresh_tokens_counts(self, w):
+        """The grace window can leave two live tokens on one sign-in."""
+        both = _signin(w, used=40)
+        _refresh(w, both, 1)
+        _refresh(w, both, 20)
+        assert await _counts(w) == {"live": 1, "keep": 1}
+
+    async def test_a_live_refresh_token_with_no_stamp_is_no_unused_sign_in(self, w):
+        """No path writes this row. The rule holds for it too."""
+        _refresh(w, _signin(w), 5)
+        assert await _counts(w) == {"live": 1, "keep": 1}
+        _refresh(w, _signin(w), 2)
+        assert await _counts(w) == {"live": 2, "keep": 1, "notice": 1}
 
     @pytest.mark.parametrize("dead", [
         {"used": True}, {"revoked": True}, {"kind": "access"}])

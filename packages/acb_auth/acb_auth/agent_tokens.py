@@ -701,8 +701,10 @@ SELECT CASE WHEN u.used_at <= now() - u.life THEN 'over'
   FROM (
     SELECT GREATEST(c.created_at, c.last_used_at, runs.acted_at,
                     renew.ends_at - CAST(:idle_s AS INTEGER) * interval '1 second') AS used_at,
-           (c.last_used_at IS NULL AND runs.acted_at IS NULL) AS never_used,
+           (c.last_used_at IS NULL AND runs.acted_at IS NULL
+            AND renew.ends_at IS NULL) AS never_used,
            CASE WHEN c.last_used_at IS NULL AND runs.acted_at IS NULL
+                 AND renew.ends_at IS NULL
                 THEN CAST(:never_s AS INTEGER) ELSE CAST(:idle_s AS INTEGER)
                 END * interval '1 second' AS life,
            COALESCE(runs.live_run, false) AS live_run
