@@ -737,7 +737,8 @@ async def set_target(
     pipeline = checked_uuid(body.pipeline_id, "pipeline_id") if body.pipeline_id else None
     via = await change_log.via_of(request)
     async with _tenant_session() as db:
-        await refuse_in_mirror_mode(db, "mirror_mode_targets", _mirror_text())
+        # `lock`: the settings row first, as the start over takes it (task 7554).
+        await refuse_in_mirror_mode(db, "mirror_mode_targets", _mirror_text(), lock=True)
         await _lock(db)
         window = await window_of(db, body.period, body.start)
         wanted = Target(id=str(uuid.uuid4()), kind=window.kind, start=window.start,

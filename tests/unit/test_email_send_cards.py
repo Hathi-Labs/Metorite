@@ -40,6 +40,7 @@ from gateway.routes.email.automation import drafting as d
 from gateway.routes.email.automation import senders as s
 from sqlalchemy import text
 
+from tests.unit._attachment_provider import put_session
 from tests.unit._draft_send_lock import draft_lock_answer
 from tests.unit._email_fakes import bind_db
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -515,8 +516,9 @@ async def _send(expect: dict[str, list[str]] | None, drow: SimpleNamespace):
     req = d.DraftSendRequest(account_id=BOX, draft_id=LOCAL_DRAFT_ID, expect=expect)
     with patch.object(d, "_tenant_session", bind_db(db)), \
             patch.object(d, "_assert_account_owner", AsyncMock()), \
-            patch.object(d, "provider_session", provider_session), \
+            pytest.MonkeyPatch.context() as mp, \
             contextlib.suppress(_Reached):
+        put_session(mp, provider_session)
         await d.send_draft_endpoint(
             req, SimpleNamespace(add_task=lambda *a: None), user=USER)
     return reached
@@ -763,7 +765,8 @@ async def _send_to(provider: _OutlookDraft, *, expect: Any, drow: SimpleNamespac
     req = d.DraftSendRequest(account_id=BOX, draft_id=LOCAL_DRAFT_ID, expect=expect)
     with patch.object(d, "_tenant_session", bind_db(db)), \
             patch.object(d, "_assert_account_owner", AsyncMock()), \
-            patch.object(d, "provider_session", provider_session):
+            pytest.MonkeyPatch.context() as mp:
+        put_session(mp, provider_session)
         await d.send_draft_endpoint(
             req, SimpleNamespace(add_task=lambda *a: None), user=USER)
 

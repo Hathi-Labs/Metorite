@@ -66,7 +66,7 @@ USER_PASS = "fakeuser:fakepass-4c21"
 
 def _catalog_urls() -> list[str]:
     data = json.loads(_CATALOG.read_text(encoding="utf-8"))
-    return sorted({v["url"] for row in data["mcp_catalog"] for v in row["variants"]})
+    return sorted({v["url"] for row in data["mcp_catalog"] for v in row["variants"] if v["url"]})
 
 
 # ── The mask ─────────────────────────────────────────────────────────────────

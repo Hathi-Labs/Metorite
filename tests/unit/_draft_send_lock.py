@@ -14,9 +14,14 @@ from typing import Any
 
 
 def draft_lock_answer(statement: Any) -> SimpleNamespace | None:
-    """A free lock when *statement* is the lock of a draft send, else None."""
+    """A free lock when *statement* is the lock of a draft send, a free claim
+    when it is a statement of ``draft_claim``, else None."""
     from gateway.routes.email.automation.drafting import DRAFT_SEND_LOCK_SQL
 
+    if "email_draft_sends" in str(statement):  # the stored claim (slice 5)
+        found = None if str(statement).startswith("SELECT") else ("token",)
+        return SimpleNamespace(scalar=lambda: found, fetchone=lambda: found,
+                               first=lambda: found)
     if " ".join(str(statement).split()) != " ".join(DRAFT_SEND_LOCK_SQL.split()):
         return None
     return SimpleNamespace(scalar=lambda: True, fetchone=lambda: (True,),

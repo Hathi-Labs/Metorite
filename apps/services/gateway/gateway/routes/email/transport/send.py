@@ -68,6 +68,18 @@ def _sent_in_time(provider: Any, send_by: float) -> Iterator[None]:
         raise HTTPException(status_code=504, detail=SEND_TOO_SLOW) from None
 
 
+def smtp_said_no(exc: BaseException) -> bool:
+    """True when *exc* proves that the mail server did not take the mail.
+
+    `SMTPNotSupportedError` comes before the mail leaves this machine. A code
+    that is no refusal, or text of smtplib itself (a line too long), can come
+    after the server took the mail."""
+    return isinstance(
+        exc, (smtplib.SMTPRecipientsRefused, smtplib.SMTPNotSupportedError),
+    ) or (isinstance(exc, smtplib.SMTPResponseException)
+          and 400 <= exc.smtp_code < 600 and not isinstance(exc.smtp_error, str))
+
+
 @contextmanager
 def _mail_server_refused(provider: object) -> Iterator[None]:
     """Answer 502 with words when an IMAP mailbox's SMTP send fails.
@@ -84,14 +96,7 @@ def _mail_server_refused(provider: object) -> Iterator[None]:
     except (OSError, ssl.SSLError, smtplib.SMTPException) as exc:
         if type(provider).__name__ != "IMAPProvider":
             raise
-        # `SMTPNotSupportedError` comes before the mail leaves this machine. A
-        # code that is no refusal, or text of smtplib itself (a line too long),
-        # can come after the server took the mail.
-        said_no = isinstance(
-            exc, (smtplib.SMTPRecipientsRefused, smtplib.SMTPNotSupportedError),
-        ) or (isinstance(exc, smtplib.SMTPResponseException)
-              and 400 <= exc.smtp_code < 600 and not isinstance(exc.smtp_error, str))
-        if not said_no and getattr(provider, "mail_started", True) is not False:
+        if not smtp_said_no(exc) and getattr(provider, "mail_started", True) is not False:
             _log.warning("email.send_unconfirmed", error=type(exc).__name__)
             raise HTTPException(status_code=502, detail=SEND_UNCONFIRMED) from None
         reason = str(exc).strip() or type(exc).__name__

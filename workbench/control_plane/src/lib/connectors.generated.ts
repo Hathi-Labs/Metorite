@@ -737,5 +737,39 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
     "note": "",
     "docs_url": "https://developer.close.com/mcp",
     "checked": "2026-12-01"
+  },
+  {
+    "id": "odoo",
+    "label": "Odoo",
+    "line": "Read and change your Odoo records with the tools that your Odoo shares.",
+    "aliases": [
+      "odoo online",
+      "odoo.sh",
+      "erp"
+    ],
+    "domain": "odoo.com",
+    "connector": "",
+    "signin": "key",
+    "variants": [
+      {
+        "id": "default",
+        "label": "Standard",
+        "url": ""
+      }
+    ],
+    "note": "An Odoo admin first picks the server actions that AI agents can use.",
+    "docs_url": "https://www.odoo.com/documentation/20.0/applications/productivity/ai/mcp_server.html",
+    "checked": "2027-01-02",
+    "header": {
+      "name": "Authorization",
+      "prefix": "Bearer ",
+      "hint": "In Odoo, open My Preferences, then Security. Make an API key with the scope MCP. Odoo shows the key only once."
+    },
+    "own_address": {
+      "label": "Address of your Odoo",
+      "placeholder": "https://yourcompany.odoo.com",
+      "path": "/mcp",
+      "needs": "This needs Odoo 19.4 or newer. An older Odoo has no MCP server."
+    }
   }
 ];

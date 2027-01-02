@@ -70,7 +70,7 @@ import pytest
 from email_ingestion.providers.app_credentials import OAuthApp
 from email_ingestion.providers.gmail import GmailDraftNotFound, GmailProvider
 
-from tests.unit._attachment_provider import put_saver
+from tests.unit._attachment_provider import put_session
 from tests.unit._draft_send_lock import draft_lock_answer
 
 pytest.importorskip("sqlalchemy")
@@ -774,8 +774,7 @@ def _route_patches(monkeypatch: pytest.MonkeyPatch, db: Any, provider: Any) -> N
         return None
 
     monkeypatch.setattr(drafting, "_tenant_session", _session)
-    monkeypatch.setattr(drafting, "provider_session", _provider_session)
-    put_saver(monkeypatch)
+    put_session(monkeypatch, _provider_session)
     monkeypatch.setattr(drafting, "_assert_account_owner", _owner)
 
 
@@ -1319,8 +1318,7 @@ def mailbox(promoted, app_engine, fake, monkeypatch):  # noqa: F811
         yield SimpleNamespace(provider=provider, owner_email=owner,
                               account_id=aid, authed=True)
 
-    monkeypatch.setattr(drafting, "provider_session", _provider_session)
-    put_saver(monkeypatch)
+    put_session(monkeypatch, _provider_session)
     try:
         yield m
     finally:
@@ -1463,8 +1461,7 @@ class TestTheLocalDraftRow:
         async def _outlook_session(*_a: Any, **_kw: Any) -> AsyncIterator[Any]:
             yield SimpleNamespace(provider=provider, owner_email=m.owner)
 
-        monkeypatch.setattr(drafting, "provider_session", _outlook_session)
-        put_saver(monkeypatch)
+        put_session(monkeypatch, _outlook_session)
         first = await _save(m, to=[RAVI], subject="Quote", body="v1")
         async with _as_member(m), _statements("AND id <> ") as seen:
             second = await drafting.upsert_draft(
@@ -1534,8 +1531,7 @@ class TestTheLocalDraftRow:
         async def _outlook_session(*_a: Any, **_kw: Any) -> AsyncIterator[Any]:
             yield SimpleNamespace(provider=outlook, owner_email=m.owner)
 
-        monkeypatch.setattr(drafting, "provider_session", _outlook_session)
-        put_saver(monkeypatch)
+        put_session(monkeypatch, _outlook_session)
         _sign(m, "Asha, Contoso")
         two = [RAVI, "meera@contoso-em-g3a.test"]
         saved = await _save(m, to=two, cc=["lead@contoso-em-g3a.test"],

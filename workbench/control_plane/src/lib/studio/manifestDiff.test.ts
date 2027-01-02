@@ -93,6 +93,9 @@ describe("what other apps read (BRAIN-9d)", () => {
 
 // BRAIN-10f. Mutations: no `diffSent`, no read of `shell.search`, `semantic` read as any true value, or `send-add` leaves `OPENS`.
 describe("the text that a version sends to an outside AI service (BRAIN-10f)", () => {
+  it("a label that draws nothing is no label, so the line names the key (BRAIN-10i)", () => {
+    for (const label of ["\uE000", "\u17B5", "\u180B", "\uFFFC", "\u{E0000}", "\u2800"]) expect(cleanName(label)).toBe("");
+  });
   const VENDOR = "to an outside AI service";
   const meaning = (fields: unknown, { semantic = true, listed = ["units"] }: { semantic?: unknown; listed?: unknown } = {}) => ({
     ...base(), shell: { search: listed }, objects: base().objects.map((o) => (o.name === "units" ? { ...o, search: { fields, semantic } } : o)),

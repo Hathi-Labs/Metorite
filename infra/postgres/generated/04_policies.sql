@@ -1657,6 +1657,13 @@ CREATE POLICY crm_business_rules_tenant_isolation ON crm_business_rules
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE email_draft_sends ENABLE ROW LEVEL SECURITY;
+ALTER TABLE email_draft_sends FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS email_draft_sends_tenant_isolation ON email_draft_sends;
+CREATE POLICY email_draft_sends_tenant_isolation ON email_draft_sends
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE email_scheduled_sends ENABLE ROW LEVEL SECURITY;
 ALTER TABLE email_scheduled_sends FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS email_scheduled_sends_tenant_isolation ON email_scheduled_sends;

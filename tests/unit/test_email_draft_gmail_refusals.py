@@ -29,7 +29,7 @@ from fastapi import HTTPException
 from gateway.routes.email import provider_errors as pe
 from gateway.routes.email.automation import drafting
 
-from tests.unit._attachment_provider import put_saver
+from tests.unit._attachment_provider import put_session
 
 MEMBER = "member@example.test"
 RECIPIENT = "recipient@example.test"
@@ -87,8 +87,7 @@ def route(monkeypatch):
         async def _provider_session(*_a: Any, **_kw: Any):
             yield SimpleNamespace(provider=provider, owner_email=MEMBER)
 
-        monkeypatch.setattr(drafting, "provider_session", _provider_session)
-        put_saver(monkeypatch)
+        put_session(monkeypatch, _provider_session)
 
     monkeypatch.setattr(drafting, "_tenant_session", _session)
     monkeypatch.setattr(drafting, "_assert_account_owner", _noop)
