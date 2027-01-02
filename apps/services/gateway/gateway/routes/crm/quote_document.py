@@ -34,8 +34,9 @@ Fence: ``tests/unit/test_crm_quote_document.py`` and ``test_crm_quote_pdf_r8.py`
 
 from __future__ import annotations
 
+import itertools
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Any
 
@@ -151,12 +152,14 @@ def _seller(details: Mapping[str, Any]) -> dict[str, str]:
         ("Phone ", company["phone"]), ("Email ", company["email"]), ("", company["website"]))}
 
 
-def _blocks(details: Mapping[str, Any]) -> list[dict[str, str]]:
-    pay, usual = details["payment"], details["defaults"]
+def _blocks(quote: Mapping[str, Any], details: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The words under the sums. The own words of the quote come before those of the company
+    (10j-3). The bank is of the company only."""
+    pay, usual, own = details["payment"], details["defaults"], quote["terms"]
     said = (
-        ("Payment terms", pay["payment_terms"]),
-        ("Delivery terms", usual["delivery_terms"]),
-        ("Warranty", usual["warranty"]),
+        ("Payment terms", own["payment_terms"] or pay["payment_terms"]),
+        ("Delivery terms", own["delivery_terms"] or usual["delivery_terms"]),
+        ("Warranty", own["warranty"] or usual["warranty"]),
         ("Bank details", _lines(
             ("Bank: ", pay["bank_name"]), ("Account number: ", pay["account_number"]),
             ("IFSC: ", pay["ifsc"]), ("UPI ID: ", pay["upi"]))),
@@ -175,9 +178,33 @@ def _hidden(quote: Mapping[str, Any], details: Mapping[str, Any],
     return frozenset(off)
 
 
+def _two_tables(lines: Sequence[Mapping[str, Any]]) -> tuple[list[Any], list[Any]]:
+    """The lines that count, and the optional ones. A section whose products are all optional
+    goes with them, and its notes too: a heading over nothing says nothing. It stands after
+    the optional lines of the other sections, so no product reads as part of it. The screen has
+    the same rule (``printed`` in ``lib/quotes.ts``)."""
+    groups: list[list[Any]] = [[]]
+    for x in lines:
+        if x["kind"] == "section":
+            groups.append([])
+        groups[-1].append(x)
+    counted: list[Any] = []
+    loose: list[Any] = []
+    whole: list[Any] = []
+    for group in groups:
+        items = [x for x in group if x["kind"] == "item"]
+        if group and group[0]["kind"] == "section" and items and all(x["optional"] for x in items):
+            whole += group
+            continue
+        for x in group:
+            (loose if x["kind"] == "item" and x["optional"] else counted).append(x)
+    return counted, loose + whole
+
+
 def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
                  logo: bytes | None, pictures: Mapping[str, bytes] | None = None) -> dict[str, Any]:
-    """The layout of *quote*, an answer of ``quotes.quote_out`` whose state is ``priced``."""
+    """The layout of *quote*, an answer of ``quotes.quote_out`` whose state is ``priced``, with a
+    price on each line: an optional line with no price does not change the state."""
     products = {x["product_id"] for x in quote["lines"] if x["kind"] == "item"}
     pictures = {key: data for key, data in (pictures or {}).items() if key in products}
     currency, off = quote["currency"], _hidden(quote, details, pictures)
@@ -187,21 +214,22 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
     def shown(row: dict[str, str]) -> dict[str, str]:
         return {key: text for key, text in row.items() if key not in off}
 
-    lines: list[dict[str, str]] = []
-    options: list[dict[str, str]] = []
-    count = 0
-    # The lines that count come first, so each table has its numbers in a row.
-    for x in sorted(quote["lines"], key=lambda x: bool(x.get("optional"))):
+    # The numbers go on from the first table to the second one.
+    numbers = itertools.count(1)
+
+    def line(x: Mapping[str, Any]) -> dict[str, str]:
         if x["kind"] != "item":
-            lines.append({"kind": x["kind"], "text": x["text"]})
-            continue
-        count += 1
-        (options if x["optional"] else lines).append(shown({
-            "kind": "item", "no": str(count),
+            return {"kind": x["kind"], "text": x["text"]}
+        return shown({
+            "kind": "item", "no": str(next(numbers)),
             "picture": x["product_id"] if x["product_id"] in pictures else "", "name": x["name"] or "",
             "hsn_sac": x["hsn_sac"] or "", "qty": _grouped(x["qty"]),
             "unit": x["unit"] or "", "price": _grouped(x["price"]),
-            "discount": _percent(x["discount_bp"]), "amount": _grouped(x["amount"])}))
+            "discount": _percent(x["discount_bp"]), "amount": _grouped(x["amount"])})
+
+    counted, optional = _two_tables(quote["lines"])
+    lines = [line(x) for x in counted]
+    options = [line(x) for x in optional]
     parties = (_party("Invoice address", quote["bill_to"]),
                _party("Delivery address", quote["ship_to"]))
     number = f" {quote['number']}" if quote["number"] else ""
@@ -222,7 +250,7 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
                   "amount": f"Amount ({currency})"}),
         "lines": lines,
         "totals": _totals(quote),
-        "blocks": _blocks(details),
+        "blocks": _blocks(quote, details),
         **({"options": {"title": OPTIONS_TITLE, "note": OPTIONS_NOTE, "lines": options}}
            if options else {}),
     }

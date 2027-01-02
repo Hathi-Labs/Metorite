@@ -11,7 +11,7 @@ vi.mock("@/lib/export", async (real) => ({ ...(await real<object>()), saveBlob: 
 
 import { leaveAccount, resetAccountLeft } from "@/lib/accountLeave";
 
-import { BAD_DISCOUNT, createQuoteStore, GONE, ISSUED, isDirty, LINE_IS_NEW, MAKE_DOUBT, MAKE_DOUBT_MIRROR, MAKE_DOUBT_OUT, MAKE_LEFT, NO_DATE, NO_RIGHT, OTHER_QUOTE, PRODUCT_GONE, PRODUCT_GONE_TODAY, replacedWords, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT } from "./quoteStore";
+import { BAD_DISCOUNT, createQuoteStore, GONE, holds, ISSUED, isDirty, LINE_IS_NEW, MAKE_DOUBT, MAKE_DOUBT_MIRROR, MAKE_DOUBT_OUT, MAKE_LEFT, NO_DATE, NO_RIGHT, OTHER_QUOTE, PRODUCT_GONE, PRODUCT_GONE_TODAY, replacedWords, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT } from "./quoteStore";
 import { DOWNLOAD_GONE, DOWNLOAD_LEFT, DOWNLOAD_UNSURE, MAKE_UNSURE, MAX_LINES, SAVE_FIRST, type ItemLine, type Quote } from "./quotes";
 import type { CatalogProduct } from "./prices";
 
@@ -1034,5 +1034,67 @@ describe("an open of a quote that is gone, while the member does something else"
     expect(store.get().ready?.id).toBe("q1");
     await store.open("q1", () => place);
     expect(store.get().ready).toBeNull();
+  });
+});
+
+describe("an optional product", () => {
+  const mixed = (more: Partial<Quote> = {}) => quote({ optional_count: 1, lines: [item("a"), item("x", { optional: true }), item("b")], ...more });
+
+  it("sends its mark, and a changed mark is an unsaved change", async () => {
+    const store = await opened(mixed());
+    const [a, x] = keys(store);
+    store.setLine(a, { optional: true });
+    expect(isDirty(store.get())).toBe(true);
+    store.setLine(a, { optional: false });
+    expect(isDirty(store.get())).toBe(false);
+    store.setLine(x, { optional: false });
+    store.addItem(PRODUCT);
+    script.push(json(200, mixed({ updated_at: "T2" })));
+    await store.save();
+    expect(lines(0).map((l) => l.optional)).toEqual([false, false, false, false]);
+  });
+
+  it("sends no mark to a gateway that does not know it", async () => {
+    const store = await opened();
+    store.setLine(keys(store)[0], { qty: "2" });
+    script.push(json(200, quote({ updated_at: "T2" })));
+    await store.save();
+    expect(lines(0).some((l) => "optional" in l)).toBe(false);
+  });
+
+  it("moves as each other line, one place at a time", async () => {
+    const store = await opened(mixed());
+    const [a, x, b] = keys(store);
+    store.move(a, 1);
+    expect(keys(store)).toEqual([x, a, b]);
+    store.move(a, -1);
+    expect(isDirty(store.get())).toBe(false);
+  });
+
+  it("stays optional when it comes back over the version of somebody else", async () => {
+    const store = await opened(mixed());
+    store.setLine(keys(store)[0], { qty: "5" });
+    const theirs = quote({ optional_count: 0, updated_at: "T2", updated_by: "ravi@example.com" });
+    script.push(refusal(409, "quote_changed", "x"), json(200, theirs));
+    await failed(store.save());
+    script.push(json(200, mixed({ updated_at: "T3" })));
+    await store.keepMine();
+    const back = lines(sent.length - 1)[1];
+    expect([back.product_id, back.optional, "id" in back]).toEqual(["p-x", true, false]);
+  });
+
+  it("stays optional when an Undo brings it back", async () => {
+    const store = await opened(mixed());
+    const undo = store.remove(keys(store)[1]);
+    expect(undo()).toBe(true);
+    expect(store.get().draft!.lines.map((l) => l.optional)).toEqual([false, true, false]);
+    expect(isDirty(store.get())).toBe(false);
+  });
+
+  it("with another mark there, a lost save did not land", async () => {
+    const store = await opened(mixed());
+    const draft = store.get().draft!;
+    expect(holds(mixed(), draft)).toBe(true);
+    expect(holds(mixed({ lines: [item("a"), item("x"), item("b")] }), draft)).toBe(false);
   });
 });

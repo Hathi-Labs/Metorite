@@ -14335,7 +14335,7 @@ async def crm_make_quote(deal: str, items: list[dict[str, Any]], currency: str =
         there = (f"The deal {who} had a quote of this request already, so nothing new was made."
                  if whose == "old" else f"The quote of this request is on {who}.")
         alike = ("It is the quote of the card." if _as_shown(made, draft) else
-                 "It is NOT the quote of the card: a price, a day, an address or a line "
+                 "It is NOT the quote of the card: a price, a day, an address, a term or a line "
                  "with a detail of its product is different. "
                  "Tell the member, with the subtotal of this quote.")
         return f"{there} {alike} It is {_quote_row(made)} (id={made.get('id')})."

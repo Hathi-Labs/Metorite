@@ -11,11 +11,13 @@ routes from the live route table, so a new route enters by itself.
 * The database is a phase-4 promoted catalog of its own, read as a role that
   cannot bypass RLS. ``generated/04`` runs after the ladder there, so this suite
   proves nothing about the catalog of production.
-* Each organization gets a marker in each table of ``_seed`` and ``_seed_crm``, and
-  a colleague of the member that signs in. The rows of ``email_accounts``,
-  ``user_settings``, ``pm_task_assignees`` and ``crm_deals`` exist twice. The second
-  row names the member of the OTHER organization, so only the tenant wall can hide it.
-* The CRM flags are on for the test, but for the mirror and the cutover.
+* Each organization gets a marker in each table of ``_seed``, ``_seed_crm`` and
+  ``_seed_studio``, and a colleague of the member that signs in. The rows of
+  ``email_accounts``, ``user_settings``, ``pm_task_assignees``, ``crm_deals`` and of each
+  Studio table of ``_seed_studio`` exist twice. The second row names the member of the OTHER organization,
+  so only the tenant wall can hide it.
+* The CRM flags are on for the test, but for the mirror and the cutover. Each
+  ``studio_*_orgs`` flag is on too. ``/studio/tool-gaps`` has another flag, so it is off.
 * A Python socket and a psycopg connection reach the scratch database only. The
   files of the agents go to a temporary folder.
 
@@ -33,7 +35,8 @@ NOT CALLED     needs a required input, or an id that ``IDS`` does not hold
 
 A route with an id gets three requests in each direction: the own id, an id of
 the other organization, and an id that exists nowhere. The last two answers must
-be the same after the sent id is taken out. A difference is a LEAK, because it
+be the same after the sent id is taken out. A later parameter of the path takes its
+value from ``LATER``. A difference is a LEAK, because it
 tells a member that the id exists. A marker of the other organization in any of the
 three answers is a LEAK too. A request with no answer is an ERROR. ISOLATED also needs a 200 for the own id that
 differs from the answer for the unknown id.
@@ -62,6 +65,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import hashlib
 import json
 import os
 import re
@@ -83,9 +87,11 @@ pytest.importorskip("sqlalchemy")
 from acb_auth import access as access_module
 from acb_auth.access import invalidate as invalidate_access
 from acb_common import get_settings
+from acb_common.studio_manifest import manifest_hash
 from acb_graph import db as graph_db
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
+from gateway.studio.skills_store import content_hash
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -124,7 +130,8 @@ MUST_PROVE = ("/observability/runs", "/observability/avatars",
               "/crm/leads", "/crm/contacts", "/crm/organizations", "/crm/deals",
               "/crm/pipeline", "/crm/forms", "/crm/tags", "/crm/home",
               "/crm/export/leads.csv", "/crm/export/contacts.csv",
-              "/crm/export/organizations.csv", "/crm/export/deals.csv")
+              "/crm/export/organizations.csv", "/crm/export/deals.csv",
+              "/studio/packages", "/studio/actions", "/studio/approvals", "/studio/skills")
 
 #: The ids that each organization has. The first part of the route path names the
 #: resource, because ``run_id`` and ``name`` mean another thing in another family.
@@ -150,7 +157,13 @@ IDS = (
     ("/crm/activities/{activity_id}", "activity_id", "activity"),
     ("/crm/forms/{form_id}", "form_id", "form"),
     ("/crm/quotes/{quote_id}", "quote_id", "quote"),
+    ("/studio/packages/{package_id}", "package_id", "package"),
+    ("/studio/approvals/{package_id}", "package_id", "package"),
+    ("/studio/skills/{skill_id}", "skill_id", "skill"),
 )
+#: The later parameters of a path. Each names a part of the row of the first id. A
+#: value is the same for every organization, and ``backup`` is a row of its own.
+LATER = {"version": "1", "seq": "1", "name": "cover", "backup_id": "backup"}
 #: The rows of the CRM that have an id of their own.
 CRM_ROWS = ("lead", "contact", "company", "deal", "activity", "form", "quote")
 
@@ -168,7 +181,17 @@ MUST_PROVE_BY_ID = (
     "/crm/organizations/{record_id}", "/crm/deals/{record_id}",
     "/crm/deals/{record_id}/timeline", "/crm/deals/{deal_id}/contacts",
     "/crm/deals/{deal_id}/quotes", "/crm/activities/{activity_id}",
-    "/crm/forms/{form_id}", "/crm/forms/{form_id}/submissions", "/crm/quotes/{quote_id}")
+    "/crm/forms/{form_id}", "/crm/forms/{form_id}/submissions", "/crm/quotes/{quote_id}",
+    "/studio/approvals/{package_id}/versions/{version}", "/studio/packages/{package_id}",
+    "/studio/packages/{package_id}/assets", "/studio/packages/{package_id}/assets/{name}",
+    "/studio/packages/{package_id}/audience", "/studio/packages/{package_id}/backups",
+    "/studio/packages/{package_id}/backups/{backup_id}",
+    "/studio/packages/{package_id}/delete-preview", "/studio/packages/{package_id}/files",
+    "/studio/packages/{package_id}/logo", "/studio/packages/{package_id}/revisions",
+    "/studio/packages/{package_id}/revisions/{seq}", "/studio/packages/{package_id}/screen",
+    "/studio/packages/{package_id}/tree", "/studio/packages/{package_id}/versions",
+    "/studio/packages/{package_id}/versions/{version}", "/studio/skills/{skill_id}",
+    "/studio/skills/{skill_id}/versions", "/studio/skills/{skill_id}/versions/{version}")
 
 #: Routes that the sweep does not call, and why. A stale entry fails.
 EXCLUDED = {
@@ -286,7 +309,9 @@ class Org:
         self.person = f"xorg-person-{tag}"
         self.crm = f"xorg-crm-{tag}"
         self.stage = f"xorg-stage-{tag}"
-        rows = ("project", "task", "person", "own box", "trap box", "trap deal", *CRM_ROWS)
+        self.studio = f"xorg-studio-{tag}"
+        rows = ("project", "task", "person", "own box", "trap box", "trap deal", *CRM_ROWS,
+                "package", "trap package", "skill", "trap skill", "backup", "trap backup")
         self.row = {name: str(uuid.uuid4()) for name in rows}
 
     def ids(self) -> dict[str, str]:
@@ -294,17 +319,21 @@ class Org:
         return {"project": self.row["project"], "task": self.row["task"],
                 "person": self.row["person"], "mailbox": self.row["own box"],
                 "app": self.app, "run": self.run, "agent": self.dynamic,
-                "member": self.colleague, **{name: self.row[name] for name in CRM_ROWS}}
+                "member": self.colleague, "package": self.row["package"],
+                "skill": self.row["skill"], "backup": self.row["backup"],
+                **{name: self.row[name] for name in CRM_ROWS}}
 
     def bait(self) -> dict[str, str]:
-        """The ids that the other organization tries. Its owner is named on the trap
-        mailbox, so only the tenant wall can hide that one."""
-        return {**self.ids(), "mailbox": self.row["trap box"]}
+        """The ids that the other organization tries. Its owner is named on each trap
+        row, so only the tenant wall can hide those."""
+        return {**self.ids(), "mailbox": self.row["trap box"],
+                "package": self.row["trap package"], "skill": self.row["trap skill"],
+                "backup": self.row["trap backup"]}
 
     def seeded(self) -> list[str]:
         """Only a stored row can put one of these in an answer."""
         return [self.run, self.agent, self.app, self.dynamic, self.mailbox, self.model,
-                self.colleague, self.project, self.task, self.person, self.crm,
+                self.colleague, self.project, self.task, self.person, self.crm, self.studio,
                 *self.row.values()]
 
     def secrets(self) -> list[str]:
@@ -368,6 +397,7 @@ def _seed(c, org: Org, other: Org) -> None:
             "organization_id) VALUES (CAST(:t AS uuid), :u, :e, CAST(:o AS uuid))",
             t=task, u=member, e=org.colleague)
     _seed_crm(put, org, other)
+    _seed_studio(put, org, other)
 
 
 def _seed_crm(put: Callable[..., None], org: Org, other: Org) -> None:
@@ -411,6 +441,70 @@ def _seed_crm(put: Callable[..., None], org: Org, other: Org) -> None:
         "created_by, updated_by, organization_id) VALUES (CAST(:i AS uuid), CAST(:d AS uuid), "
         "1, 'INR', current_date, :i, :e, :e, CAST(:o AS uuid))",
         i=row["quote"], d=row["deal"], e=org.email)
+
+
+def _seed_studio(put: Callable[..., None], org: Org, other: Org) -> None:
+    """A Studio app and a skill of the member, and the trap: the same two rows with the
+    member of the OTHER organization as the owner. Each has one of each part."""
+    name = org.studio
+    for who, owner in (("", org.email), ("trap ", other.email)):
+        package, skill, backup = (org.row[f"{who}{part}"] for part in ("package", "skill", "backup"))
+        table = str(uuid.uuid4())
+        # The stamp and the bytes of a picture are of this row, and of no other.
+        picture = hashlib.sha256(package.encode()).hexdigest()
+        manifest = {
+            "studio": 1, "id": "quotes", "name": name, "purpose": name,
+            "objects": [{"name": "quote", "fields": [{"key": "customer", "type": "text"}]}],
+            "actions": [{"id": "fix", "uses": "object:quote.update", "set": {"customer": name}}],
+            "views": [{"id": "list", "block": "table", "source": {"object": "quote"},
+                       "columns": ["customer"]}],
+            "logo": picture[:12], "assets": {"cover": {"stamp": picture, "kind": "cover"}}}
+        files = {"src/screen.tsx": f"export default () => '{name}';"}
+        shape = {"m": json.dumps(manifest), "h": manifest_hash(manifest),
+                 "f": json.dumps(files), "fh": hashlib.sha256(json.dumps(files).encode()).hexdigest()}
+        put("INSERT INTO apps (id, slug, name, description, owner_email, workspace_path, format, "
+            "status, manifest, draft_files, draft_files_sha256, organization_id) VALUES "
+            "(CAST(:i AS uuid), :i, :n, :n, :e, '', 'manifest', 'live', CAST(:m AS jsonb), "
+            "CAST(:f AS jsonb), :fh, CAST(:o AS uuid))",
+            i=package, n=name, e=owner, m=shape["m"], f=shape["f"], fh=shape["fh"])
+        put("INSERT INTO app_versions (app_id, version, manifest, bundle_html, bundle_sha256, "
+            "release_notes, published_by, review_status, files, files_sha256, organization_id) "
+            "VALUES (CAST(:i AS uuid), 1, CAST(:m AS jsonb), '', :h, :n, :e, 'pending', "
+            "CAST(:f AS jsonb), :fh, CAST(:o AS uuid))", i=package, n=name, e=owner, **shape)
+        put("UPDATE apps SET live_version = 1 WHERE id = CAST(:i AS uuid) AND "
+            "organization_id = CAST(:o AS uuid)", i=package)
+        put("INSERT INTO studio_draft_revisions (app_id, seq, manifest, manifest_hash, message, "
+            "author_kind, author, on_behalf_of, files, files_sha256, organization_id) VALUES "
+            "(CAST(:i AS uuid), 1, CAST(:m AS jsonb), :h, :n, 'member', :e, :e, "
+            "CAST(:f AS jsonb), :fh, CAST(:o AS uuid))", i=package, n=name, e=owner, **shape)
+        put("INSERT INTO studio_objects (id, package_id, name, label, created_by, organization_id) "
+            "VALUES (CAST(:t AS uuid), CAST(:i AS uuid), 'quote', :n, :e, CAST(:o AS uuid))",
+            t=table, i=package, n=name, e=owner)
+        put("INSERT INTO studio_object_fields (object_id, key, type, organization_id) VALUES "
+            "(CAST(:t AS uuid), 'customer', 'text', CAST(:o AS uuid))", t=table)
+        put("INSERT INTO studio_records (object_id, data, created_by, updated_by, "
+            "organization_id) VALUES (CAST(:t AS uuid), CAST(:d AS jsonb), :e, :e, "
+            "CAST(:o AS uuid))", t=table, d=json.dumps({"customer": name}), e=owner)
+        put("INSERT INTO studio_package_logos (package_id, stamp, png_256, png_64, source, "
+            "created_by, organization_id) VALUES (CAST(:i AS uuid), :s, :b, :b, 'uploaded', :e, "
+            "CAST(:o AS uuid))", i=package, s=picture[:12], b=name.encode(), e=owner)
+        put("INSERT INTO studio_app_assets (package_id, stamp, kind, mime, data, width, height, "
+            "source, created_by, organization_id) VALUES (CAST(:i AS uuid), :s, 'cover', "
+            "'image/webp', :b, 8, 8, 'uploaded', :e, CAST(:o AS uuid))",
+            i=package, s=picture, b=name.encode(), e=owner)
+        put("INSERT INTO studio_data_backups (id, package_id, app_version, reason, state, "
+            "created_by, summary, data_mark, ready_at, expires_at, organization_id) VALUES "
+            "(CAST(:b AS uuid), CAST(:i AS uuid), 1, 'export', 'ready', :e, '{}', 'x', now(), "
+            "now() + interval '1 day', CAST(:o AS uuid))", b=backup, i=package, e=owner)
+        body = {"description": name, "instructions": name, "actions": ["knowledge.get_page"]}
+        put("INSERT INTO studio_skills (id, name, slug, description, owner_email, state, "
+            "organization_id) VALUES (CAST(:i AS uuid), :n, :n, :n, :e, 'published', "
+            "CAST(:o AS uuid))", i=skill, n=name, e=owner)
+        put("INSERT INTO studio_skill_versions (skill_id, version, body, content_hash, "
+            "created_by, organization_id) VALUES (CAST(:i AS uuid), 1, CAST(:b AS jsonb), :h, :e, "
+            "CAST(:o AS uuid))", i=skill, b=json.dumps(body), h=content_hash(body), e=owner)
+        put("UPDATE studio_skills SET current_version = 1 WHERE id = CAST(:i AS uuid) AND "
+            "organization_id = CAST(:o AS uuid)", i=skill)
 
 
 @pytest.fixture(scope="module")
@@ -505,13 +599,14 @@ def _no_way_out(mp: pytest.MonkeyPatch, dsn: str) -> None:
     mp.setattr(psycopg.Connection, "connect", staticmethod(psycopg_connect))
 
 
-def _open_the_crm(mp: pytest.MonkeyPatch) -> None:
-    """Each flag of a CRM page on for each organization, in this process only. A flag
-    of the mirror or the cutover stays off: both need an outside CRM."""
+def _open_the_apps(mp: pytest.MonkeyPatch) -> None:
+    """Each flag of a CRM page or a Studio page on for each organization, in this process
+    only. A flag of the mirror or the cutover stays off: both need an outside CRM."""
     settings = get_settings()
     mp.setattr(settings, "crm_enabled", True)
     for name in type(settings).model_fields:
-        if (re.fullmatch(r"(crm_\w*|company_map_|semantic_model_|app_home_)orgs", name)
+        if (re.fullmatch(r"(crm_\w*|company_map_|semantic_model_|app_home_|"
+                             r"studio_\w*|package_host_|ops_apps_)orgs", name)
                 and not re.search("mirror|cutover", name)):
             mp.setattr(settings, name, "*")
 
@@ -532,7 +627,7 @@ def gateway(world, tmp_path_factory):
             # `GET /agent/artifacts` makes a folder for the member that asks.
             mp.setattr(get_settings(), "agents_clone_dir", str(files))
             mp.setattr(agent_routes, "_get_agents_file", lambda: files / "agents.json")
-            _open_the_crm(mp)
+            _open_the_apps(mp)
             mp.setenv("GATEWAY_INTERNAL_TOKEN", INTERNAL)
             mp.setenv("IDENTITY_CUTOVER", "1")
             mp.delenv("GATEWAY_TRUST_UNVERIFIED_SSO_HEADERS", raising=False)
@@ -573,9 +668,16 @@ def _ask(app, world, pairs: list[tuple[Org, str]]) -> list[Answer]:
 def _asks_by_id(world, path: str) -> list[tuple[Org, str, str]]:
     """The six requests of a route with an id: the member, the address and the id."""
     _, param, kind = next(i for i in IDS if path.startswith(i[0]))
-    return [(me, path.replace("{" + param + "}", quote(sent, safe="")), sent)
+
+    def filled(ids: dict[str, str]) -> str:
+        out = path.replace("{" + param + "}", quote(ids[kind], safe=""))
+        for name in re.findall(r"{(\w+)", out):
+            out = out.replace("{" + name + "}", ids.get(LATER[name], LATER[name]))
+        return out
+
+    return [(me, filled(ids), ids[kind])
             for me, other in ((world.a, world.b), (world.b, world.a))
-            for sent in (me.ids()[kind], other.bait()[kind], world.nobody.ids()[kind])]
+            for ids in (me.ids(), other.bait(), world.nobody.ids())]
 
 
 def _by_id(asks: list[tuple[Org, str, str]], answers: list[Answer]) -> tuple[ById, ById]:
@@ -591,7 +693,8 @@ def _judge_by_id(world, pair: tuple[ById, ById]) -> str:
 def _has_ids(path: str) -> bool:
     """``IDS`` holds a value for each path parameter of this route."""
     names = re.findall(r"{(\w+)", path)
-    return any(path.startswith(start) and names == [param] for start, param, _ in IDS)
+    return any(path.startswith(start) and names[:1] == [param] and set(names[1:]) <= set(LATER)
+               for start, param, _ in IDS)
 
 
 def _requires_a_value(route: Any) -> bool:
@@ -851,3 +954,61 @@ def test_a_table_without_rls_shows_as_a_leak_by_id(gateway, world, table, path):
     finally:
         flip("ENABLE")
     assert (open_wall, look()) == (LEAK, ISOLATED)
+
+
+#: The two ways in which a statement of the Studio stores names the bound organization.
+_BOUND = r"NULLIF\(current_setting\('app\.tenant_id', true\), ''\)"
+_SQL_WALL = re.compile(rf"(\w+\.)?organization_id = (CAST\({_BOUND} AS uuid\)|{_BOUND}::uuid)")
+
+
+def _no_sql_wall(_conn, _cursor, statement, parameters, _context, _many):
+    return _SQL_WALL.sub("true", statement), parameters
+
+
+@_DB_GATE
+@pytest.mark.parametrize("path", [
+    "/studio/packages", "/studio/packages/{package_id}",
+    "/studio/packages/{package_id}/backups/{backup_id}", "/studio/skills/{skill_id}"])
+def test_a_studio_route_has_two_walls(gateway, world, path):
+    """The red proof for Studio. RLS hides the trap rows, and the SQL names the
+    organization too. Each wall holds alone. With none, the trap row itself shows. A
+    LEAK alone is no proof of that, because another error text reads LEAK too."""
+    def look() -> str:
+        if "{" in path:
+            asks = _asks_by_id(world, path)
+            got = _ask(gateway, world, [(o, p) for o, p, _ in asks])
+            return _judge_by_id(world, _by_id(asks, got))
+        (got,) = _ask(gateway, world, [(world.b, path)])
+        return verdict(got, world.b.seeded(), world.a.secrets())
+
+    with world.admin.connect() as c:
+        tables = c.execute(text(
+            "SELECT relname FROM pg_class WHERE relkind = 'r' AND relrowsecurity AND "
+            "(relname LIKE 'studio\\_%' OR relname IN ('apps', 'app_versions'))")).scalars().all()
+
+    def flip(word: str) -> None:
+        with world.admin.begin() as c:
+            for table in tables:
+                c.execute(text(f"ALTER TABLE {table} {word} ROW LEVEL SECURITY"))
+
+    flip("DISABLE")
+    try:
+        sql_only = look()
+        event.listen(Engine, "before_cursor_execute", _no_sql_wall, retval=True)
+        try:
+            no_wall = look()
+            for me, other in ((world.a, world.b), (world.b, world.a)):
+                _, param, kind = next((i for i in IDS if path.startswith(i[0])), ("", "", ""))
+                trap = other.bait()
+                address = path.replace("{" + param + "}", trap[kind]) if kind else path
+                address = address.replace("{backup_id}", trap["backup"])
+                (open_row,) = _ask(gateway, world, [(me, address)])
+                row = trap["backup"] if "{backup_id}" in path else other.studio
+                assert (open_row.status, row in open_row.raw) == (200, True), open_row
+            flip("ENABLE")
+            rls_only = look()
+        finally:
+            event.remove(Engine, "before_cursor_execute", _no_sql_wall)
+    finally:
+        flip("ENABLE")
+    assert (sql_only, no_wall, rls_only, look()) == (ISOLATED, LEAK, ISOLATED, ISOLATED)

@@ -16,7 +16,7 @@
 import Button from "@/components/ui/Button";
 import Checkbox from "@/components/ui/Checkbox";
 
-import { NO_PRICE, SAVE_AGAIN, SAVE_FOR_SUMS, sumText, TAX_LINE, TAX_ON, TAX_ON_HELP, taxLabel, taxWhy, type Quote } from "../lib/quotes";
+import { NO_PRICE, SAVE_AGAIN, SAVE_FOR_SUMS, stateWords, sumText, TAX_LINE, TAX_ON, TAX_ON_HELP, taxLabel, taxWhy, type Quote } from "../lib/quotes";
 
 /** *tick*: the choice of the member on a draft. Absent: the quote does not change. *again*: save with no change. */
 export default function QuoteTotals({ quote, dirty = false, tick }: {
@@ -28,7 +28,7 @@ export default function QuoteTotals({ quote, dirty = false, tick }: {
   const taxed = tax !== undefined && tax.total !== null;
   const was = (amount: string) => (dirty ? `Was ${sumText(amount, currency)}` : sumText(amount, currency));
   // The state is of the saved quote, so an unsaved line never reads as "No products yet".
-  const none = !tick ? NO_PRICE : dirty ? "After you save" : state === "needs_price" ? "Waits for a price" : "No products yet";
+  const none = !tick ? NO_PRICE : dirty ? "After you save" : state === "needs_price" ? "Waits for a price" : stateWords(quote);
   const why = dirty ? "" : taxWhy(quote, !tick);
   return (
     <section aria-label="Totals" data-quote-totals="" className="space-y-1 border-t border-border pt-3">

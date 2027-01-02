@@ -52,6 +52,7 @@ from gateway.routes.notes import actions, dispatch, summaries
 from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit._attachment_provider import put_mailbox
 from tests.unit._tenant_ladder import tenant_engine_scope
 
 # ``promoted`` is a fixture, used by name.
@@ -137,7 +138,6 @@ def rig(promoted, monkeypatch):  # noqa: F811
     ``_auto_run`` runs the real one. Slice B2 of task 4778 put it behind
     ``NOTES_AUTO_DISPATCH_ORGS``, so the fixture turns the flag on for each
     org: the background run must still act on no held row."""
-    import gateway.routes.email.core as email_core
     from acb_common import get_settings
     from acb_memory import blob_store
 
@@ -202,7 +202,7 @@ def rig(promoted, monkeypatch):  # noqa: F811
         state["auto"].append(meeting_id)
         return {"dispatched": 0}
 
-    monkeypatch.setattr(email_core, "provider_session", _session)
+    put_mailbox(monkeypatch, _session)
     monkeypatch.setattr(dispatch, "_draft_email", _draft)
     monkeypatch.setattr(dispatch, "record", lambda _ev: None, raising=False)
     monkeypatch.setattr(dispatch, "auto_dispatch", _auto)

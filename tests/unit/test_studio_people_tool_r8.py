@@ -780,9 +780,9 @@ def test_r8_a_give_opens_the_save_and_a_take_closes_it(roles) -> None:
         "They can do what this role opens, if they have the app and AI Studio.\n"
         "Approve to give this role. Reject to change nothing.\n"
         "App: «Site visits»\nVersion: 1\nList: The roles of the people you share this app with\nRole: «rep»\n"
-        "Opens 1: «visit»: can see, add and delete, with this role alone only where «who» is that person. "
-        "This role alone does not show «cost».\n"
         f"Person 1: «Ana Diaz», «{ANA_LOW}». Gets this role.\n"
+        "Opens 1: «visit»: can see, add and delete. This role alone does not show «cost», and opens only the "
+        "records where «who» is the person with the role.\n"
         "Message: Metorite sends them no message.")]
     assert _held(w) == {"rep": [ANA_LOW]} and _door(w, ANA_LOW) == 200
     again = _role(roles, "give_role", ANA)
@@ -801,7 +801,7 @@ def test_r8_a_team_and_everyone_get_a_role_and_the_rest_stays(roles) -> None:
     out = _role(roles, "give_role", "Sales", "everyone")
     assert out["ok"] is True and _held(w) == {"lead": sorted([CAT, SUE]), "rep": sorted([SALES, "org"])}
     card = roles.cards[-1]
-    assert f"Team 1: «Sales», «{SALES.removeprefix('group:')}». Gets this role by name, and has it through everyone too." in card
+    assert f"Team 1: «Sales», «{SALES.removeprefix('group:')}». Gets this role directly, and also has it because everyone has it." in card
     assert "1 of 1 person gets it now." in card and "Everyone: Gets this role." in card
     assert "Old roles: The app does not have «ghost» (1 entry) any more, so this also removes it." in card
     assert _door(w, BEN) == 200
@@ -1062,11 +1062,16 @@ def test_r8_who_may_not_change_a_role_gets_no_name(roles, monkeypatch) -> None:
     w = roles.w
     _map(w, OWEN, {"rep": [CAT]})
     monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", f"{w.a},{w.b}")
+    # A read changes nothing, so its refusal does not speak of a change (task 7474).
+    miss = "Not found. You own no app with this id, or AI Studio is not open for your organization."
+    missed = {"roles": miss, "give_role": f"{miss} Nothing changed.", "take_role": f"{miss} Nothing changed."}
+    shut = "Roles in apps are not open for your organization yet."
+    closed = {"roles": shut, "give_role": f"{shut} Nothing changed.", "take_role": f"{shut} Nothing changed."}
     for roles.who, roles.org in ((ANA, w.a), (ZED, w.b), (OWEN, w.b)):
         for act in st.ROLE_ACTS:
             for scope in (None, "private"):
                 out = _role(roles, act, *(() if act == "roles" else ("cat",)), scope=scope)
-                assert out["status"] == 404 and _said(out) == st._PPL_NOT_FOUND, (roles.who, act)
+                assert out["status"] == 404 and _said(out) == missed[act], (roles.who, act)
                 assert "Cat" not in json.dumps(out) and "@" not in json.dumps(out)
     # The list of a team and the list of the company, each with Cat in it. Ana and Ben are in the team.
     for scope in (SALES, "org"):
@@ -1076,7 +1081,7 @@ def test_r8_who_may_not_change_a_role_gets_no_name(roles, monkeypatch) -> None:
         for act in st.ROLE_ACTS:
             for scope in (SALES, "org"):
                 out = _role(roles, act, *(() if act == "roles" else ("cat",)), scope=scope)
-                assert out.get("status") == 404 and _said(out) == st._PPL_NOT_FOUND, (roles.who, act, scope, out)
+                assert out.get("status") == 404 and _said(out) == missed[act], (roles.who, act, scope, out)
                 assert "cat" not in json.dumps(out).lower() and "@" not in json.dumps(out)
     roles.who, roles.org, roles.grants = OWEN, w.a, STUDIO
     out = _role(roles, "take_role", "cat", scope="private")
@@ -1086,7 +1091,7 @@ def test_r8_who_may_not_change_a_role_gets_no_name(roles, monkeypatch) -> None:
     roles.more = {}
     monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", w.b)
     for act in st.ROLE_ACTS:
-        assert _said(_role(roles, act, CAT)) == st._ROL_OFF and roles.sent == []
+        assert _said(_role(roles, act, CAT)) == closed[act] and roles.sent == []
     assert roles.cards == [] and _saves(w) == []
     assert [_held(w, s) for s in ("private", SALES, "org")] == [{"rep": [CAT]}] * 3
 

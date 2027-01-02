@@ -28,7 +28,7 @@ from typing import Any
 from urllib.parse import quote
 
 from acb_common.card_body import one_line
-from acb_common.name_match import exact_words, name_parts
+from acb_common.name_match import exact_words, search_words
 
 from acb_skills import studio_tools as st
 from acb_skills.tool_annotations import annotate
@@ -45,8 +45,6 @@ MAX_KEPT_SHOWN = 20
 MAX_WRITERS = 200
 MAX_WHO_CHARS = 320
 MAX_TITLE_NAME = 80
-#: The most words of one name that go to the directory, the longest first.
-MAX_NAME_WORDS = 4
 #: The caps of one answer of the directory (``routes/rooms.py``). At a cap, the answer can
 #: leave a match out, so a name is then never unique. A test reads both from the SQL.
 DIRECTORY_PEOPLE = 100
@@ -277,14 +275,14 @@ def _exact(entry: str) -> str | None:
 async def _by_name(entry: str, listed: frozenset[str] | None) -> Who:
     """The one person or group whose display name holds each word of *entry*. With
     *listed*, only the subjects of the list count (a remove)."""
-    wanted, parts = exact_words(entry), name_parts(entry)
+    wanted, parts = exact_words(entry), search_words(entry)
     if not wanted or not parts:
         raise _Unclear(_NONE_NAME)
     # The route finds one part of the text, and an accent does not count (task 7520). A word of
-    # ``name_parts`` holds no apostrophe, so a straight and a curly one in "O'Brien" find each
+    # ``search_words`` holds no apostrophe, so a straight and a curly one in "O'Brien" find each
     # other. The longest word alone refuses a fit when its answer was full, because "de" fills a
     # page in a large company.
-    first, *more = sorted(dict.fromkeys(parts), key=len, reverse=True)[:MAX_NAME_WORDS]
+    first, *more = parts
     rows, full = await _directory(first)
     cut = full
     for word in more:

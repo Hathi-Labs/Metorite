@@ -51,7 +51,8 @@ def _note(text: str, kind: str = "note") -> dict[str, Any]:
 def _quote(*lines: Any, **more: Any) -> dict[str, Any]:
     return {"number": None, "version": 2, "currency": "INR", "quote_date": "2027-03-10",
             "valid_until": "2027-04-09", "subtotal": "103592531.25", "bill_to": BLANK,
-            "ship_to": BLANK, "lines": list(lines) or [_item()], **more}
+            "ship_to": BLANK, "lines": list(lines) or [_item()],
+            "terms": dict.fromkeys(("payment_terms", "delivery_terms", "warranty"), ""), **more}
 
 
 def _details(**company: str) -> dict[str, Any]:
@@ -582,19 +583,70 @@ def test_the_optional_lines_stand_after_the_totals(look: str) -> None:
     _is_clean(doc)
 
 
+@pytest.mark.parametrize("over", [(), (_note("Extras", "section"),)], ids=["line", "section"])
 @pytest.mark.parametrize("look", LOOKS)
-def test_the_title_of_the_optional_lines_never_ends_a_page(look: str) -> None:
-    """Mutation: no room is kept for the head of the table and its first line."""
+def test_the_title_of_the_optional_lines_never_ends_a_page(look: str, over: Any) -> None:
+    """Mutation: no room is kept for the head of the table, its section and its first line."""
     for lines in range(1, 45):
-        doc = _pdf(_quote(*[_item() for _ in range(lines)], _item("Laser", optional=True)),
+        doc = _pdf(_quote(*[_item() for _ in range(lines)], *over, _item("Laser", optional=True)),
                    _look(look))
         page = next(p for p in doc if quote_document.OPTIONS_TITLE in p.get_text())
         assert "Laser" in page.get_text(), lines
 
 
+def test_a_section_of_optional_lines_only_goes_with_them() -> None:
+    """CRX 10j-2. The screen has the same case in ``quotes.test.ts``. Mutation: the section
+    stays in the first table, and prints as a heading over nothing."""
+    def extra(name: str) -> dict[str, Any]:
+        return _item(name, optional=True)
+
+    def section(text: str) -> dict[str, Any]:
+        return _note(text, "section")
+
+    layout = quote_document.quote_layout(
+        _quote(extra("A"), section("Machines"), _item("B"), extra("C"), section("Extras"),
+               extra("D"), _note("N"), section("More"), _item("E"), extra("F"), section("Empty")),
+        _details(), None)
+
+    def said(lines: list[dict[str, str]]) -> list[str]:
+        return [f"{x['no']} {x['name']}" if x["kind"] == "item" else x["text"] for x in lines]
+
+    assert said(layout["lines"]) == ["Machines", "1 B", "More", "2 E", "Empty"]
+    assert said(layout["options"]["lines"]) == ["3 A", "4 C", "5 F", "Extras", "6 D", "N"]
+
+
 def test_a_quote_has_at_most_100_lines_with_the_optional_ones() -> None:
     with pytest.raises(PdfRenderError, match="at most 100"):
         _pdf(_quote(*[_item() for _ in range(60)], *[_item(optional=True) for _ in range(41)]))
+
+
+def test_an_own_word_of_a_quote_comes_before_the_one_of_the_company() -> None:
+    """CRX 10j-3. Each word alone, and the bank stays the one of the company."""
+    def blocks(**own: str) -> dict[str, str]:
+        terms = {"payment_terms": "", "delivery_terms": "", "warranty": "", **own}
+        layout = quote_document.quote_layout(_quote(terms=terms), _details(), None)
+        return {x["title"]: x["text"] for x in layout["blocks"]}
+
+    usual = blocks()
+    assert usual["Warranty"] == "One year."
+    for key, title in (("payment_terms", "Payment terms"), ("delivery_terms", "Delivery terms"),
+                       ("warranty", "Warranty")):
+        assert blocks(**{key: "Own."}) == {**usual, title: "Own."}
+
+
+def test_an_optional_service_changes_no_place_of_supply_on_the_page() -> None:
+    """Mutation: ``_supply`` reads the code of the optional line. A service settles no place."""
+    details = _details()
+    details["tax"].update(mode="gst", seller_gstin="27AAPFU0939F1ZV")
+    buyer = {**BLANK, "name": "Asha", "state_code": "MH"}
+
+    def place(optional: bool) -> str | None:
+        layout = quote_document.quote_layout(
+            _quote(_item(), _item("Visit", hsn_sac="998713", optional=optional), bill_to=buyer),
+            details, None)
+        return {x["label"]: x["value"] for x in layout["facts"]}.get("Place of supply")
+
+    assert (place(True), place(False)) == ("Maharashtra", None)
 
 
 def test_a_quote_with_no_optional_line_has_no_such_key() -> None:

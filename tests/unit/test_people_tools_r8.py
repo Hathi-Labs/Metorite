@@ -76,6 +76,7 @@ from acb_skills import people_tools as pt
 from fastapi import FastAPI, Request
 from sqlalchemy import text
 
+from tests.unit._reach_members import add_members, drop_members
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -192,6 +193,7 @@ def _seed(w: _World) -> None:
     w.principal(w.ada, p.org_a, ADMIN_PERMS)
     w.principal(w.mel, p.org_a, MEMBER_PERMS)
     w.principal(w.zed, p.org_b, MEMBER_PERMS)
+    add_members(p, {w.ada: p.org_a, w.mel: p.org_a, w.zed: p.org_b})
 
 
 @pytest.fixture
@@ -210,6 +212,7 @@ def world(promoted, monkeypatch):  # noqa: F811
     with promoted.admin_engine.begin() as c:
         c.execute(text("DELETE FROM people WHERE lower(email) LIKE :t"),
                   {"t": f"%.{w.tag}@p5b-%"})
+    drop_members(promoted, w.ada, w.mel, w.zed)
 
 
 def _ours(out: dict[str, Any], w: _World) -> dict[str, dict[str, Any]]:

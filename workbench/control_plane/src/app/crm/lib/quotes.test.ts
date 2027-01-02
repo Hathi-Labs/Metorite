@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { INDIA_STATE_CODES, INDIA_STATES } from "./places";
-import { dayText, discountBp, discountText, newPress, quoteCurrency, rowLine, STATE_OPTIONS, sumText, taxLabel, taxWhy, type Quote, type TaxReason } from "./quotes";
+import { dayText, discountBp, discountText, newPress, ONLY_OPTIONAL, printed, quoteCurrency, rowLine, STATE_OPTIONS, stateWords, sumText, taxLabel, taxWhy, type Quote, type TaxReason } from "./quotes";
 
 describe("the discount", () => {
   it.each([
@@ -102,6 +102,11 @@ describe("why a quote has no tax sum", () => {
     expect(taxWhy(quote("no_place", { bill_to: south, ship_to: { ...south, state_code: "MH" } }))).toContain("do not settle");
   });
 
+  it("never names an optional product as the cause", () => {
+    const extra = (hsn_sac: string | null) => ({ kind: "item", hsn_sac, optional: true }) as Quote["lines"][number];
+    expect(taxWhy(quote("no_place", { lines: [line("8485"), extra("998713"), extra(null)] }))).toContain("no state of the buyer");
+  });
+
   it("says nothing with a sum, with no tax, with no product, and for a reason of a later gateway", () => {
     expect(taxWhy(quote(null))).toBe("");
     expect(taxWhy({ ...quote(null), tax: undefined })).toBe("");
@@ -116,5 +121,21 @@ describe("why a quote has no tax sum", () => {
 
   it("names a tax with its rate and its value", () => {
     expect(taxLabel({ name: "CGST", rate: "0.125", value: "4720.64", amount: "5.90" }, "INR")).toMatch(/^CGST 0\.125% on .*4,720\.64$/);
+  });
+});
+
+describe("the optional products", () => {
+  const item = (name: string, optional?: boolean) => ({ kind: "item", name, optional });
+  const text = (kind: string, name: string) => ({ kind, name });
+  const names = (lines: { name: string }[]) => lines.map((l) => l.name);
+
+  it("stand apart, and a section of optional products only goes with them in the PDF", () => {
+    const lines = [item("A", true), text("section", "Machines"), item("B"), item("C", true), text("section", "Extras"), item("D", true), text("note", "N"), text("section", "More"), item("E"), item("F", true), text("section", "Empty")];
+    expect([names(printed(lines).counted), names(printed(lines).optional)]).toEqual([["Machines", "B", "More", "E", "Empty"], ["A", "C", "F", "Extras", "D", "N"]]);
+  });
+
+  it("give words of their own to a quote with no other product", () => {
+    expect(stateWords({ state: "empty", optional_count: 1 })).toBe(ONLY_OPTIONAL);
+    expect([stateWords({ state: "empty", optional_count: 0 }), stateWords({ state: "empty" }), stateWords({ state: "priced", optional_count: 1 })]).toEqual(["No products yet", "No products yet", "Priced"]);
   });
 });

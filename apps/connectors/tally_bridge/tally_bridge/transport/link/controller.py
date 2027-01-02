@@ -243,7 +243,7 @@ class LinkController:
             await api.revoke(credential)
             return True
         except Exception as exc:
-            log.warning("the revoke did not reach Metorite (%s)", type(exc).__name__)
+            log.warning("Metorite did not take the revoke (%s)", type(exc).__name__)
             return False
 
     # --- The long poll -------------------------------------------------------------

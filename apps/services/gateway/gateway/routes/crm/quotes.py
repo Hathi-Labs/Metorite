@@ -35,16 +35,22 @@ cannot save a quote that keeps such a line.
 
 **A look before the write** (CRX 10g-4). The create with ``dry_run`` answers the draft
 that the same body would make now, and writes no quote. Its ``seen`` names the deal,
-the days, the two addresses, each line and each sum of that draft. The create then carries ``seen``, and a
+the days, the two addresses, the own words, each line and each sum of that draft. The create then carries ``seen``, and a
 draft that is not the same in the transaction of the write is 409 ``quote_not_as_shown``.
 So a member who approved a card never gets other money. The body holds no price for it.
 
 **An optional line** (10j-1, task 7561). A product line with ``optional`` shows apart, and it
 is in no subtotal, no tax, no place of supply and no total. :func:`_sums` is the one place
-that leaves it out. It still has its own price and amount. The 10% rule, the size of a sum
+for the sums. It still has its own price and amount. The 10% rule, the size of a sum
 and the count of lines hold for it too, so a later choice never makes a quote that no one
 can save. A save with no ``optional`` key keeps the stored mark, because an older screen
 does not know it.
+
+**The own words of a quote** (10j-3, task 7563). ``terms`` holds the payment terms, the delivery
+terms and the warranty of one quote. An empty one prints the words of the company details.
+Only an admin changes them (422 ``terms_need_admin``), and a save with no ``terms`` key, or with
+the same words, passes for each member. The next version keeps them. ⚠️ A copy goes to another
+customer, so it starts with the words of the company. A quote has no field for a bank detail.
 
 **Two saves.** A save carries the ``updated_at`` that the member read. The row lock
 puts two saves in turn, and the second one is 409 ``quote_changed``.
@@ -181,6 +187,12 @@ _WORDS: dict[str, FieldSpec] = {
     "note": FieldSpec("text", "Note", 1000, lines=True),
 }
 
+#: The own words of a quote, with the rules of the same words of the company.
+_TERMS: dict[str, FieldSpec] = {
+    key: FieldSpec(key, label, 1000, lines=True) for key, label in (
+        ("payment_terms", "Payment terms"), ("delivery_terms", "Delivery terms"),
+        ("warranty", "Warranty"))}
+
 _DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
 
 NO_QUOTE_TEXT = "This quote is not in your CRM."
@@ -192,6 +204,8 @@ NOT_SHOWN_TEXT = ("A price, a detail, a day, the tax or the deal changed after t
 DAYS_TEXT = "A quote ends on its own date or later."
 QTY_TEXT = "A quantity is a number above 0 with at most three decimals, as 3 or 2.335."
 DISCOUNT_TEXT = "A discount above 10% needs an admin. Ask one to save this quote."
+TERMS_TEXT = ("Only an admin changes the terms of a quote. Ask one to save this quote, or leave "
+              "the terms as they are.")
 TAX_MOVED_TEXT = ("The GST settings changed after the last save of this quote. "
                   "Save the quote again, and check the tax. Then download it.")
 TAX_FIXED_TEXT = ("The GST settings of the company changed after this version was made, and this "
@@ -252,6 +266,17 @@ class PartyIn(BaseModel):
     gstin: StrictStr = ""
 
 
+class TermsIn(BaseModel):
+    """The own words of a quote. A body names each of the three, so a forgotten one is a 422
+    and wipes nothing. An empty text takes the words of the company."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    payment_terms: StrictStr
+    delivery_terms: StrictStr
+    warranty: StrictStr
+
+
 class LineIn(BaseModel):
     """One line. It has no key for a price, a tax or a sum, so each is a 422.
 
@@ -297,7 +322,8 @@ class QuoteIn(BaseModel):
 class QuoteSave(BaseModel):
     """The body of a save: the whole quote. A client that forgets a key is a 422 and wipes
     nothing. The currency never changes. ``tax_off`` turns the tax sum off (CRX 10g-6c).
-    A client of before does not know it, so a body without it keeps the stored answer."""
+    A client of before does not know it, so a body without it keeps the stored answer.
+    The same holds for ``terms`` (CRX 10j-3), and a null keeps them too."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -308,6 +334,7 @@ class QuoteSave(BaseModel):
     ship_to: PartyIn
     lines: list[LineIn]
     tax_off: StrictBool | None = None
+    terms: TermsIn | None = None
 
 
 class QuoteDownload(BaseModel):
@@ -354,7 +381,7 @@ def _check_shape(doc: Any) -> None:
     if len(held) > MAX_LINES:
         raise _refused(422, "too_many_lines", f"A quote has at most {MAX_LINES} lines.", "lines")
     for at, part in (((), doc), (("bill_to",), doc.get("bill_to")),
-                     (("ship_to",), doc.get("ship_to")),
+                     (("ship_to",), doc.get("ship_to")), (("terms",), doc.get("terms")),
                      *((("lines", n), x) for n, x in enumerate(held))):
         if isinstance(part, dict) and len(part) > MAX_KEYS:
             raise RequestValidationError([{
@@ -395,6 +422,33 @@ def _party(raw: PartyIn, path: str) -> dict[str, str]:
         if words is not None:
             raise _refused(422, "address_invalid", words, f"{path}.{key}")
     return out
+
+
+def _terms_of(row: Any) -> dict[str, str]:
+    """The own words of a stored quote, each key with a text."""
+    held = from_jsonb(row.terms) or {}
+    return {key: held.get(key, "") for key in _TERMS}
+
+
+def _terms_to_store(raw: TermsIn | None, held: dict[str, str], *, admin: bool) -> dict[str, str]:
+    """The words of a save. The words that the quote *held* pass for each member, also when a
+    rule of a text changed since then. Another word needs an admin."""
+    if raw is None:
+        return held
+    out: dict[str, str] = {}
+    for key, spec in _TERMS.items():
+        said = getattr(raw, key)
+        out[key], words = (said, None) if said == held[key] else clean_field(spec, said)
+        if words is not None:
+            raise _refused(422, "terms_invalid", words, f"terms.{key}")
+        if out[key] != held[key] and not admin:
+            raise _refused(422, "terms_need_admin", TERMS_TEXT, f"terms.{key}")
+    return out
+
+
+def _terms_json(terms: Mapping[str, str]) -> str | None:
+    """The stored value. With no own word it is NULL."""
+    return json.dumps(dict(terms), ensure_ascii=False) if any(terms.values()) else None
 
 
 def _check_days(quote_date: date, valid_until: date | None) -> None:
@@ -488,20 +542,21 @@ def _select(fields: str, keys: str, only: str = "") -> str:
 
 
 _ITEMS = " AND l.kind = 'item'"
-_READ_SQL = _select("q.bill_to, q.ship_to, ", _LINE_KEYS)
+_READ_SQL = _select("q.bill_to, q.ship_to, q.terms, ", _LINE_KEYS)
 #: The list of a deal: the sums, with no text of a line and no address.
 _LIST_SQL = _select("", _SUM_KEYS, _ITEMS)
-#: ``quotes.csv`` of "Download a copy": the sums and the addresses.
-_COPY_SQL = _select("q.bill_to, q.ship_to, ", _SUM_KEYS, _ITEMS)
+#: ``quotes.csv`` of "Download a copy": the sums, the addresses and the own words.
+_COPY_SQL = _select("q.bill_to, q.ship_to, q.terms, ", _SUM_KEYS, _ITEMS)
 _INSERT_SQL = (
     "INSERT INTO crm_quotes (organization_id, deal_id, idem_key, version, replaces_id, currency, "
     "quote_date, valid_until, bill_to, ship_to, created_by, updated_by, "
-    "tax_seller_state, tax_place_state, tax_off, tax_at) VALUES "
+    "tax_seller_state, tax_place_state, tax_off, terms, tax_at) VALUES "
     "(CAST(:org AS uuid), CAST(:deal AS uuid), CAST(:key AS uuid), :version, "
     "CAST(:replaces AS uuid), :currency, "
     "CAST(:day AS date), CAST(:until AS date), CAST(:bill AS jsonb), CAST(:ship AS jsonb), "
     # ``updated_at`` has the default ``now()``, so the two times agree.
     ":who, :who, CAST(:tax_seller AS text), CAST(:tax_place AS text), :tax_off, "
+    "CAST(:terms AS jsonb), "
     "CASE WHEN CAST(:tax_on AS boolean) THEN now() END) ON CONFLICT ON CONSTRAINT crm_quotes_one_idem DO NOTHING RETURNING id"
 )
 #: The new time is always later than the old one, so a stale save never agrees. ``tax_at``
@@ -510,7 +565,7 @@ _UPDATE_SQL = (
     "UPDATE crm_quotes SET quote_date = CAST(:day AS date), valid_until = CAST(:until AS date), "
     "bill_to = CAST(:bill AS jsonb), ship_to = CAST(:ship AS jsonb), updated_by = :who, "
     "tax_seller_state = CAST(:tax_seller AS text), tax_place_state = CAST(:tax_place AS text), "
-    "tax_off = :tax_off, (updated_at, tax_at) = (SELECT t.at, "
+    "tax_off = :tax_off, terms = CAST(:terms AS jsonb), (updated_at, tax_at) = (SELECT t.at, "
     "CASE WHEN CAST(:tax_on AS boolean) THEN t.at END FROM (SELECT GREATEST(clock_timestamp(), "
     "crm_quotes.updated_at + interval '1 microsecond') AS at) t) "
     f"WHERE {_MINE} AND id = CAST(:id AS uuid)"
@@ -778,8 +833,9 @@ class _Sums:
 
 
 def _sums(lines: Sequence[_Line]) -> _Sums:
-    """⚠️ The one place that leaves an optional line out. The list reads no id of a line, so
-    no count here goes by the id."""
+    """⚠️ The one place that leaves an optional line out of the SUMS. ``_tax_kept`` and
+    ``quote_document._supply`` leave it out of the place of supply, so change the three
+    together. The list reads no id of a line, so no count here goes by the id."""
     counted = [x for x in lines if x.kind == "item" and not x.optional]
     got = quote_money.add_up([x.item() for x in counted])
     return _Sums({x.id: quote_money.line_minor(x.item()) for x in lines if x.kind == "item"},
@@ -823,6 +879,7 @@ def quote_out(row: Any, *, lines: bool = True) -> dict[str, Any]:
         for key in ("bill_to", "ship_to"):
             held = from_jsonb(getattr(row, key)) or {}
             out[key] = {k: held.get(k, "") for k in _PARTY}
+        out["terms"] = _terms_of(row)
         out["lines"] = [_line_out(x, sums.amounts.get(x.id)) for x in stored]
         # A price that the server read for this quote has the day of the create or a later one.
         made = row.created_at.astimezone(UTC).date().isoformat()
@@ -834,10 +891,11 @@ def quote_out(row: Any, *, lines: bool = True) -> dict[str, Any]:
 
 async def _draft_out(db: Any, deal: Any, currency: str, day: date, until: date | None,
                      bill: dict[str, Any], ship: dict[str, Any],
-                     lines: Sequence[_Line], tax: _TaxKept) -> dict[str, Any]:
+                     lines: Sequence[_Line], tax: _TaxKept,
+                     terms: Mapping[str, str] | None = None) -> dict[str, Any]:
     """The quote that a create would make now, as the chat card shows it (CRX 10g-4).
 
-    ``seen`` is the hash of all of it, with the two addresses. No line id, ``price_id`` or
+    ``seen`` is the hash of all of it, with the two addresses and the own words. No line id, ``price_id`` or
     ``price_day`` is in it: a new day
     with the same price is the same draft. The create checks it in its own transaction."""
     company = None if deal.company_id is None else (await db.execute(text(
@@ -849,6 +907,7 @@ async def _draft_out(db: Any, deal: Any, currency: str, day: date, until: date |
         "currency": currency, "quote_date": day.isoformat(), "valid_until": wire(until),
         "bill_to": {k: bill.get(k, "") for k in _PARTY},
         "ship_to": {k: ship.get(k, "") for k in _PARTY},
+        "terms": {k: (terms or {}).get(k, "") for k in _TERMS},
         "state": sums.state, "subtotal": _money(sums.subtotal),
         **_tax_out(tax, currency, sums.counted, sums.each),
         "lines": [{k: v for k, v in _line_out(x, sums.amounts.get(x.id)).items()
@@ -867,7 +926,7 @@ _COPY_LINE_KEYS = ("id", "kind", "product_id", "sku", "name", "hsn_sac", "unit",
                    "qty", "discount_bp", "price", "price_id", "price_day", "amount", "gst_bp",
                    "optional")
 COPY_QUOTES = (*_QUOTE_KEYS, *(f"{p}_{k}" for p in ("bill_to", "ship_to") for k in _PARTY),
-               "tax", "total", "number")
+               "tax", "total", "number", *_TERMS)
 COPY_LINES = ("quote_id", "position", "currency", *_COPY_LINE_KEYS)
 #: Quotes read at a time. 25 quotes hold at most 2,500 lines.
 COPY_PAGE = 25
@@ -901,7 +960,7 @@ async def copy_pages(
             page.append([*(out[k] for k in _QUOTE_KEYS),
                          *(p.get(k, "") for p in parties for k in _PARTY),
                          *((out.get("tax") or {}).get(k) for k in ("amount", "total")),
-                         out["number"]])
+                         out["number"], *_terms_of(row).values()])
         yield page
         if len(rows) < COPY_PAGE:
             return
@@ -996,7 +1055,7 @@ async def create_quote(
             made = (await db.execute(text(_INSERT_SQL), {
                 **args, "version": n.last + 1, "currency": currency, "day": day,
                 "until": until, "bill": json.dumps(bill), "ship": json.dumps(ship),
-                "who": actor(user).lower(), "replaces": None, **tax.args()})).scalar()
+                "who": actor(user).lower(), "replaces": None, "terms": None, **tax.args()})).scalar()
         if made is None and (old is None or str(old.deal_id) != found):
             raise _refused(409, "idem_key_used", "This key made a quote of another deal. "
                            "Send a new key.", "idem_key")
@@ -1037,13 +1096,14 @@ async def save_quote(
         _still_draft(row)
         if row.updated_at != body.updated_at:
             raise _refused(409, "quote_changed", CHANGED_TEXT)
+        terms = _terms_to_store(body.terms, _terms_of(row), admin=_is_admin(user))
         lines = await _fill(db, user, row.currency, checked, body.lines,
                             {x.id: x for x in _stored(row)})
         _check_size(lines)
         tax = _tax_kept(await _seller_now(db), bill, ship, lines,
                         off=bool(row.tax_off) if body.tax_off is None else body.tax_off)
         await db.execute(text(_UPDATE_SQL), {
-            **tax.args(),
+            **tax.args(), "terms": _terms_json(terms),
             "org": _org(), "id": str(row.id), "day": body.quote_date, "until": body.valid_until,
             "bill": json.dumps(bill), "ship": json.dumps(ship), "who": actor(user).lower()})
         await _put_lines(db, str(row.id), lines)
@@ -1183,6 +1243,8 @@ async def _from_old(quote_id: str, body: NextIn, user: UserContext, response: Re
             bill, ship = ((from_jsonb(p) or {} for p in (row.bill_to, row.ship_to)) if own
                           else ({}, {}))
             bill, ship = ({k: p.get(k, "") for k in _PARTY} for p in (bill, ship))
+            # The own words of a quote are for its customer too.
+            terms = _terms_of(row) if own else dict.fromkeys(_TERMS, "")
             seller = await _seller_now(db)
             # A member who turned the sum off did it for this buyer. A copy has another one.
             taxes = {side: _tax_kept(seller, bill, ship, lines, off=own and bool(row.tax_off))
@@ -1192,7 +1254,7 @@ async def _from_old(quote_id: str, body: NextIn, user: UserContext, response: Re
                 "asks": any(x["changed"] or x["gone"] for x in both.notes),
                 "notes": both.notes,
                 **{side: await _draft_out(db, deal, row.currency, day, until, bill, ship, lines,
-                                          taxes[side])
+                                          taxes[side], terms)
                    for side, lines in (("old", both.old), ("new", both.new))}}
             # The number is no part of it: another new quote of the deal changes no money.
             draft["seen"] = hashlib.sha256(json.dumps(
@@ -1213,6 +1275,7 @@ async def _from_old(quote_id: str, body: NextIn, user: UserContext, response: Re
                 **args, "version": n.last + 1, "currency": row.currency, "day": day,
                 "until": until, "bill": json.dumps(bill), "ship": json.dumps(ship),
                 "who": actor(user).lower(), "replaces": replaces,
+                "terms": _terms_json(terms),
                 **taxes[side].args()})).scalar()
             if made is None:
                 raise _refused(409, "idem_key_used", "This key made another quote. "

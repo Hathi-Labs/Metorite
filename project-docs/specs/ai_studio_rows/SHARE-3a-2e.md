@@ -29,7 +29,9 @@ The share card of the chat had the same fault in its line "Later versions". It n
 
 **Not changed.** The audience says "The team Sales stays on version 2. The newest version is 3." That names the state of now, and it promises nothing about the next publish.
 
-**Known limit.** A member whom `core` closes reads "You can read this app. Only its owner can change it." in the app itself (`doorWords.ts::READ_ONLY_SENTENCE`). That sentence can be false in the same way. It is not in the share window, and a later slice can repair it.
+**Repaired on 2027-01-01 (task 7406).** A member whom `core` closes read "You can read this app. Only its owner can change it." in the app itself. That sentence can be false in the same way. The member now reads `doorWords.ts::CORE_CLOSED_SENTENCE`, which speaks of that member only.
+
+**The reason (task 7474).** Each sentence of `core` said "CRM records, tasks or the records of another app". An app that reads a connected service can close too (CONN-1). Each one now says "because it reads, or has read, records from outside the app". An older version that a person uses can read them too, so the words hold for it.
 
 ## Paths
 

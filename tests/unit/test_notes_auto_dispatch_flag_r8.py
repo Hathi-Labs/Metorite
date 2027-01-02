@@ -74,6 +74,7 @@ from gateway.routes.notes import actions, dispatch, summaries
 from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit._attachment_provider import put_mailbox
 from tests.unit._tenant_ladder import tenant_engine_scope
 
 # ``promoted`` is a fixture, used by name.
@@ -196,7 +197,6 @@ _PEOPLE = [{"name": "Dev", "email": ATTENDEE}, {"name": "Priya", "email": PRIYA}
 def rig(promoted, monkeypatch):  # noqa: F811
     """Owner B with a meeting in org B, owner A with a meeting in org A.
     Org A has a confident task draft and email draft, so a leak would act."""
-    import gateway.routes.email.core as email_core
     from acb_memory import blob_store
     from gateway.routes.notes import settings as notes_settings
 
@@ -250,7 +250,7 @@ def rig(promoted, monkeypatch):  # noqa: F811
         calls["load"].append(current_tenant())
         return await real_load(*a, **kw)
 
-    monkeypatch.setattr(email_core, "provider_session", _session)
+    put_mailbox(monkeypatch, _session)
     monkeypatch.setattr(dispatch, "_draft_email", _draft)
     monkeypatch.setattr(dispatch, "record", lambda _ev: None, raising=False)
     monkeypatch.setattr(dispatch, "_tenant_session", _counted_session)

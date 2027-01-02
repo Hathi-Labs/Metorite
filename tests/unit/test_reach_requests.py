@@ -541,6 +541,7 @@ def test_the_migration_is_found_by_content_once():
 
 # The catalog, the app role and the binding, shared as test_reach_r8.py takes
 # them. ``promoted`` and ``app_engine`` are fixtures, used by name.
+from tests.unit._reach_members import add_members, drop_members  # noqa: E402
 from tests.unit.test_email_keep_separate import (  # noqa: E402, F401
     _DB_GATE,
     _as_member,
@@ -566,8 +567,10 @@ class TestOnARealDatabase:
                               {"a": A, "b": B})
 
         wipe()
+        add_members(promoted, {A: promoted.org_a, B: promoted.org_b})
         yield
         wipe()
+        drop_members(promoted, A, B)
 
     def test_forced_rls_and_the_checks(self, promoted):  # noqa: F811
         from sqlalchemy import text

@@ -31,6 +31,9 @@ import {
   momentDay,
   NO_PRICE,
   OLD_PRICE,
+  OPTIONAL_HELP,
+  OPTIONAL_TITLE,
+  printed,
   REPLACED,
   quoteTitle,
   replacedText,
@@ -101,6 +104,16 @@ export default function QuoteIssued({ store, state, quote, back }: {
   back: ReactNode;
 }) {
   const newer = quote.replaced_by;
+  const { counted, optional } = printed(quote.lines);
+  const list = (lines: QuoteLine[]) => (
+    <ol className="divide-y divide-border">
+      {lines.map((line) => (
+        <li key={line.id} className="py-2 first:pt-0">
+          <Row line={line} currency={quote.currency} />
+        </li>
+      ))}
+    </ol>
+  );
   return (
     <>
       <div data-quote-issued="" className="@container min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-3 short:flex-none short:overflow-visible">
@@ -128,15 +141,18 @@ export default function QuoteIssued({ store, state, quote, back }: {
           <h4 id="quote-lines" className={HEAD}>
             Products
           </h4>
-          <ol className="divide-y divide-border">
-            {quote.lines.map((line) => (
-              <li key={line.id} className="py-2 first:pt-0">
-                <Row line={line} currency={quote.currency} />
-              </li>
-            ))}
-          </ol>
+          {list(counted)}
         </section>
         <QuoteTotals quote={quote} />
+        {optional.length > 0 ? (
+          <section aria-labelledby="quote-optional" className="space-y-2 border-t border-border pt-3">
+            <h4 id="quote-optional" className={HEAD}>
+              {OPTIONAL_TITLE}
+            </h4>
+            <p className="text-[11px] text-muted-foreground">{OPTIONAL_HELP}</p>
+            {list(optional)}
+          </section>
+        ) : null}
         <Address title="Invoice address" party={quote.bill_to} />
         <Address title="Delivery address" party={quote.ship_to} />
       </div>

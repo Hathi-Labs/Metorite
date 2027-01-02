@@ -78,6 +78,13 @@ const PURGE_LABELS: Record<string, string> = {
   nudges: "assistant alert",
   nudge_signals: "assistant alert check",
   nudge_requests: "assistant alert request",
+  // Task 7546: the member's own access in Knowledge and on shared artifacts. The
+  // spaces, the pages and the artifacts stay.
+  knowledge_grants: "Knowledge space access right",
+  knowledge_spaces_owned: "Knowledge space ownership",
+  knowledge_reviews: "page review role",
+  artifact_shares: "shared artifact access right",
+  artifact_stars: "artifact view record",
   private_chat_sessions: "private chat session",
   sign_in_requests: "sign-in request",
   // WS-53 CRM-Q33: the member's own business rules of the CRM.
@@ -130,6 +137,8 @@ const PURGE_LABELS: Record<string, string> = {
   agent_run_strands: "stranded agent run record",
   // FORGE-3: a start order of an agent that the member gave, kept.
   agent_run_starts: "agent start order",
+  // Task 7546: a run that an assignment of the member started.
+  agent_dispatch_runs: "assigned agent run",
   // FORGE-W8: a mark that the member saw an ended agent run, kept.
   agent_run_seen: "seen agent run mark",
   // WS-39 SP-1: the member's review minutes in a started cycle's capacity snapshot, kept.
@@ -521,6 +530,7 @@ function PurgeDialog({
         <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-muted-foreground">
           <li>Their member record, role grants and permission overrides</li>
           <li>Team and room memberships, and app access grants</li>
+          <li>Access to Knowledge spaces that names them, also as owner or reviewer</li>
           <li>
             Connected accounts and their stored credentials — mailbox, WhatsApp
             number, task workspace. Everything mirrored from them goes with the

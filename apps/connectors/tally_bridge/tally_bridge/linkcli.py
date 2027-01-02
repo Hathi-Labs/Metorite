@@ -161,7 +161,7 @@ def do_unlink(
 ) -> int:
     """Revoke the credential at Metorite, then delete it here, and the local
     copy of the books with it (TLY-4, §3.8.13 point 6). The local delete
-    happens even when Metorite cannot be reached."""
+    happens even when Metorite does not take the revoke."""
     state = store.load() if store else None
     if state is None:
         print("This machine has no link.")
@@ -173,7 +173,7 @@ def do_unlink(
         except Exception as exc:
             revoked = False
             print(
-                f"{product_name()} could not be reached ({type(exc).__name__}). An admin can "
+                f"{product_name()} did not take the revoke ({type(exc).__name__}). An admin can "
                 "disconnect the connector there.",
                 file=sys.stderr,
             )

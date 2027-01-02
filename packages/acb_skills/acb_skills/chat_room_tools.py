@@ -77,6 +77,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.brand import branded, product_name
+from acb_common.name_match import exact_words, search_words
 from acb_common.paging import paged
 
 from acb_skills import chat_pin_tools as _pin
@@ -110,6 +111,8 @@ ROLES = ("member", "viewer")
 HISTORY = ("full", "since_join")
 #: The longest text of a person or an agent that a tool takes.
 MAX_PERSON_CHARS = 200
+#: The most people of one answer of ``GET /chat/directory``. Such an answer can leave somebody out.
+DIRECTORY_MAX = 100
 MAX_AGENT_CHARS = 64
 #: The people of one page of the directory, by default and at most. The route
 #: itself answers at most 100 people.
@@ -161,13 +164,15 @@ _NOT_IN_DIRECTORY = ("The directory of your organization holds no active person 
                      "Nothing changed.")
 _MANY = ("More than one person of the directory has that name. Send the address of the "
          "person. Nothing changed.")
+_TOO_COMMON = ("Too many people of the directory have a name like that. Send the address of the "
+               "person. Nothing changed.")
 _SELF = "You are in the chat already. Nothing changed."
 _ALREADY_IN = ("That person is in the chat already. Change the role with change_chat_role. "
                "Nothing changed.")
 _NOT_IN_ROOM = ("The chat holds no person or group with that name or address. Read the room "
                 "first. Nothing changed.")
-_MANY_IN_ROOM = ("More than one row of the chat matches that name or address. Use Share "
-                 "in that chat. Nothing changed.")
+_MANY_IN_ROOM = ("More than one row of the chat matches that name or address. Send the address of "
+                 "the person, or use Share in that chat. Nothing changed.")
 _NO_TURNS = "The chat has no message yet. Send a message in it first. Nothing changed."
 _NOT_OWNER = ("Only an owner of the chat adds people, changes roles and removes people. "
               "Nothing changed.")
@@ -496,18 +501,41 @@ def _people(body: Any) -> list[dict[str, Any]] | None:
             and run_member_address(p.get("subject")) is not None]
 
 
+async def _named(member: str, text: str) -> tuple[list[dict[str, Any]] | None, str]:
+    """The people of the directory that *text* can name: each one that :func:`_match` can take.
+
+    The route finds one part of a name, and an accent does not count there. An apostrophe does. So a
+    name goes as its longest word, and "O'Brien" finds the one with the curly apostrophe too (task
+    7548). Each word stands in each name that fits. So one answer that is not full holds them all,
+    and a full one tries the next word. With only full answers, a second person can be missing.
+    One person at most has an address, so an address takes each answer."""
+    if run_member_address(text) is not None:
+        return await _directory(member, text)
+    for words in search_words(text) or [text]:
+        people, full, why = await _search(member, words)
+        if not full:
+            return people, why
+    return None, _TOO_COMMON
+
+
 async def _directory(member: str, words: str) -> tuple[list[dict[str, Any]] | None, str]:
+    people, _full, why = await _search(member, words)
+    return people, why
+
+
+async def _search(member: str, words: str) -> tuple[list[dict[str, Any]] | None, bool, str]:
+    """``(the people, True when the answer is full, "")``, or ``(None, False, the refusal)``."""
     status, body = await _pin._send("GET", f"/chat/directory?q={_ct._q(words)}", member)
     if status == 0:
-        return None, _UNREAD
+        return None, False, _UNREAD
     if status == 403:
-        return None, _FORBIDDEN
+        return None, False, _FORBIDDEN
     if status != 200:
-        return None, _NO_ANSWER
+        return None, False, _NO_ANSWER
     people = _people(body)
     if people is None:
-        return None, _SHAPE
-    return people, ""
+        return None, False, _SHAPE
+    return people, len(body["people"]) >= DIRECTORY_MAX, ""
 
 
 @annotate(read_only=True, idempotent=True, open_world=False)
@@ -602,12 +630,17 @@ def _person_text(raw: Any) -> tuple[str, str]:
 
 def _match(entries: list[dict[str, Any]], text: str, key: str,
            name: str) -> list[dict[str, Any]]:
-    """The entries whose address equals *text*, or else whose name equals it."""
+    """The entries whose address equals *text*, or else whose whole name has the words of it. Case,
+    an accent and the order of the words do not count, and each sign, such as an apostrophe, only
+    ends a word. So the caller sees two people with near names (task 7548). A name with no letter
+    must be equal."""
     address = run_member_address(text)
     if address is not None:
         return [e for e in entries if str(e.get(key) or "").lower() == address.lower()]
-    wanted = text.casefold()
-    return [e for e in entries if str(e.get(name) or "").strip().casefold() == wanted]
+    wanted = exact_words(text)
+    if not wanted:
+        return [e for e in entries if str(e.get(name) or "").strip().casefold() == text.casefold()]
+    return [e for e in entries if exact_words(str(e.get(name) or "")) == wanted]
 
 
 # ── share_chat ──────────────────────────────────────────────────────────────
@@ -681,7 +714,7 @@ async def share_chat(chat_id: str, person: str, role: str = "member") -> dict[st
         return _refusal(_NO_TURNS)
     if (room.get("you") or {}).get("canInvite") is not True:
         return _refusal(_NOT_OWNER)
-    people, why = await _directory(member, text)
+    people, why = await _named(member, text)
     if people is None:
         return _refusal(why)
     subject, name, why = _pick_person(member, room, people, text)
@@ -695,7 +728,7 @@ async def share_chat(chat_id: str, person: str, role: str = "member") -> dict[st
         return stopped
     if await _target_marked(cid):
         return _refusal(_in_words(_TARGET_MARKED, cid), decision="approved")
-    again, why = await _directory(member, text)
+    again, why = await _named(member, text)
     if again is None:
         return _refusal(why, decision="approved")
     if [str(p.get("subject")).lower() for p in _match(again, text, "subject",
@@ -719,9 +752,17 @@ def _in_room(room: dict[str, Any], text: str) -> tuple[dict[str, Any] | None, st
     parts = _parts(room)
     found = [p for p in parts if str(p.get("subject")).lower() == text.lower()]
     if not found:
-        found = _match(parts, text, "subject", "displayName")
+        # Signs count in the name of a group: "C#" is not "C++". An address names no group.
+        rooms = [p for p in parts if str(p.get("subject")).lower().startswith("group:")
+                 or str(p.get("subject")).lower() == "org"]
+        found = (_match([p for p in parts if p not in rooms], text, "subject", "displayName")
+                 + [p for p in rooms if str(p.get("displayName") or "").strip().casefold()
+                    == text.casefold() and run_member_address(text) is None])
     if not found:
         return None, _NOT_IN_ROOM
+    # Two near names come before the owner check, else an owner gives a false reason.
+    if len({str(p.get("subject")).lower() for p in found}) > 1:
+        return None, _MANY_IN_ROOM
     # Each row whose subject equals the match with no case counts. One owner
     # among them refuses (decision 2), and two rows refuse too.
     same = [p for p in parts

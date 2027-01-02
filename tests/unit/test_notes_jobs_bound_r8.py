@@ -61,6 +61,7 @@ from acb_common.db import bind_tenant, current_tenant, release_tenant
 from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit._attachment_provider import put_mailbox
 from tests.unit._tenant_ladder import tenant_engine_scope
 
 # ``promoted`` is a fixture, used by name.
@@ -165,7 +166,6 @@ _NOTES = {
 def world(promoted, monkeypatch, tmp_path):  # noqa: F811
     """A meeting in org B and one in org A. Every outward act is a fake."""
     import acb_stt
-    import gateway.routes.email.core as email_core
     from acb_memory import blob_store
     from gateway.routes.notes import dispatch, meeting_bot, speaker_id, summaries
 
@@ -258,7 +258,7 @@ def world(promoted, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(summaries, "_llm_json", doc_llm)
     monkeypatch.setattr(speaker_id, "_call_llm", name_speakers)
     monkeypatch.setattr(meeting_bot, "_spawn", spawn_bot)
-    monkeypatch.setattr(email_core, "provider_session", mailbox)
+    put_mailbox(monkeypatch, mailbox)
     monkeypatch.setattr(dispatch, "_draft_email", draft_email)
     monkeypatch.setattr(dispatch, "auto_dispatch", auto)
     monkeypatch.setattr(dispatch, "record", lambda _ev: None, raising=False)

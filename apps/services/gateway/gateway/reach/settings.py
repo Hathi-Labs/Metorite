@@ -264,6 +264,14 @@ def brief_day(mine: Settings, day: Any, now: datetime) -> date:
     return day.feed_day(now) if mine.brief_at is None else now.astimezone(day.tz).date()
 
 
+def brief_row_day(mine: Settings, day: Any, now: datetime) -> date:
+    """The date that the row of a brief by hand holds. Before the start of the morning it
+    is the day before, so the brief of the morning still comes (task 7319). It is fixed
+    at the send, so a later change of the time does not move it."""
+    on = brief_day(mine, day, now)
+    return on if morning_start(mine, day, on) <= now else on - timedelta(days=1)
+
+
 def brief_span(mine: Settings, day: Any, now: datetime,
                first_hours: int) -> tuple[date, datetime, datetime] | None:
     """The date of the brief, and when it may go. None when the day itself decides.
