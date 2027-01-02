@@ -56,8 +56,9 @@ WRITERS: dict[str, dict[str, int]] = {
     # The stamp of the last visit. It never writes a status.
     GATEWAY + "admin/me.py": {"UPDATE app_user": 1},
     # The stamp of an invite to link WhatsApp (WN-6): when, and by which admin. It changes
-    # active members only, and it writes no status, no role and no seat.
-    GATEWAY + "whatsapp_channel/team.py": {"UPDATE app_user": 1},
+    # active members only, and it writes no status, no role and no seat. The second one
+    # (task 7484) clears the address of a purged admin from those stamps, and no more.
+    GATEWAY + "whatsapp_channel/team.py": {"UPDATE app_user": 2},
     # The first owner of a box, the promotion at a sign-in (D50.3), and the
     # identity mirror with its status, its touch and its purge.
     "packages/acb_auth/acb_auth/access.py": {

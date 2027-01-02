@@ -1047,6 +1047,10 @@ class _FakeDB:
 
         if s.startswith("SELECT 1 FROM app_user WHERE id") and s.endswith("FOR UPDATE"):
             return _Rows([])  # the lock of a purge on the member (task 7531)
+        # Task 7484: the name of the admin on an invite. Real rows:
+        # `test_whatsapp_team_r8.py` (R8).
+        if s.startswith("UPDATE app_user SET whatsapp_invited_by = NULL"):
+            return _Rows([], rowcount=0)
         # WS-63 PZ-9: a removal forgets the member's assistant profile. The
         # fake records the statement and the address. What it does to real
         # rows is proven on a real Postgres in
