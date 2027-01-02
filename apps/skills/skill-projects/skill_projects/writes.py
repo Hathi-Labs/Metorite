@@ -5381,18 +5381,18 @@ async def update_project(
 #: `tests/unit/test_projects_report_sections_lockstep.py`. `outlook`,
 #: `capacity`, `pulse`, `waiting`, `agent_runs`, `quality`, `hygiene`,
 #: `conflicts` and `rebalance` are opt-in: a report carries one only when the
-#: member asks. EM-13a and EM-13b: `milestones` and `all_projects` are opt-in
+#: member asks. EM-13: `milestones`, `all_projects` and `date_moves` are opt-in
 #: too, and :func:`report_sections` holds them back while the plan view is off.
 REPORT_SECTIONS = (
-    "all_projects", "milestones", "finished", "throughput", "outlook", "load",
-    "capacity", "pulse", "stuck", "waiting", "agent_runs", "quality",
+    "all_projects", "milestones", "date_moves", "finished", "throughput", "outlook",
+    "load", "capacity", "pulse", "stuck", "waiting", "agent_runs", "quality",
     "hygiene", "conflicts", "rebalance",
 )
 
 
 def report_sections() -> tuple[str, ...]:
     """The sections that the org of this run may ask for. The route refuses
-    the two of the plan while ``PROJECTS_PLAN_VIEW_ORGS`` does not hold the org."""
+    the ones of the plan while ``PROJECTS_PLAN_VIEW_ORGS`` does not hold the org."""
     if plan_view_on():
         return REPORT_SECTIONS
     return tuple(s for s in REPORT_SECTIONS if s not in PLAN_SECTIONS)
@@ -5457,7 +5457,8 @@ async def report_save(
     for) and
     weeks. Where the org plans with milestones, "milestones" is a section of
     one project: the answer, the plan and what holds it up. "all_projects" is each
-    project on one date picture, the worst first. Render it
+    project on one date picture, the worst first. "date_moves" is how the milestone dates of one project
+    moved. Render it
     with report_render. Delivery and schedules stay in the Reports app."""
     label = str(name or "").strip()
     asked = [s.strip().lower() for s in _split(sections)]

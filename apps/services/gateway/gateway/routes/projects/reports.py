@@ -78,6 +78,15 @@ from gateway.routes.projects.analytics_all_projects import (
 )
 from gateway.routes.projects.analytics_capacity import capacity_body
 from gateway.routes.projects.analytics_conflicts import conflicts_body
+from gateway.routes.projects.analytics_date_moves import (
+    SECTION as DATE_MOVES,
+)
+from gateway.routes.projects.analytics_date_moves import (
+    TEMPLATE as LOOK_BACK_TEMPLATE,
+)
+from gateway.routes.projects.analytics_date_moves import (
+    date_moves_body,
+)
 from gateway.routes.projects.analytics_milestones import (
     SECTION as MILESTONES,
 )
@@ -161,8 +170,9 @@ from sqlalchemy import text
 #: EM-13a adds `milestones` FIRST: it opens with the answer of the report. It
 #: lives behind ``PROJECTS_PLAN_VIEW_ORGS`` (:func:`known_sections`). EM-13b adds
 #: `all_projects` before it, behind the same flag: each project on one picture.
+#: EM-13d adds `date_moves` after it: how the milestone dates moved.
 SECTIONS: tuple[str, ...] = (
-    "all_projects", "milestones", "finished", "throughput", "outlook", "load",
+    "all_projects", "milestones", "date_moves", "finished", "throughput", "outlook", "load",
     "capacity", "pulse", "stuck", "waiting", "agent_runs", "quality", "hygiene", "conflicts", "rebalance",
 )
 
@@ -177,12 +187,12 @@ DEFAULT_SECTIONS: tuple[str, ...] = ("finished", "throughput", "load", "stuck")
 
 
 #: The sections that need ``PROJECTS_PLAN_VIEW_ORGS``.
-PLAN_SECTIONS: frozenset[str] = frozenset({ALL_PROJECTS, MILESTONES})
+PLAN_SECTIONS: frozenset[str] = frozenset({ALL_PROJECTS, MILESTONES, DATE_MOVES})
 
 
 def known_sections(organization_id: str | None) -> tuple[str, ...]:
     """The sections that this org may ask for. With ``PROJECTS_PLAN_VIEW_ORGS``
-    off, the two sections of the plan are unknown words, as before EM-13a."""
+    off, the sections of the plan are unknown words, as before EM-13a."""
     if plan_view_allowed(organization_id):
         return SECTIONS
     return tuple(s for s in SECTIONS if s not in PLAN_SECTIONS)
@@ -338,12 +348,16 @@ TEMPLATES: dict[str, dict[str, Any]] = {
             ("team", "org"),
             "A filter on the kind of conflict",
         ),
-        _coming(
-            "retrospective", "Retrospective",
-            "What slipped in the period, and why?",
-            ("project",),
-            "Stored runs and the changes section",
-        ),
+        {
+            # WS-39 EM-13d. How each milestone date moved, over the last 12 weeks.
+            # While the plan view is off, the card is coming soon, as the one of
+            # "All projects" is.
+            "key": "retrospective", "name": "Look back",
+            "question": "Which dates moved, and when?",
+            "scope_kinds": ["project"], "available": True,
+            "sections": ["date_moves"],
+            "weeks": 12, "skip_current_week": False,
+        },
         {
             # WS-27bn R3c. The section reads the state now and ignores the
             # period, so one week with the current week kept says "now".
@@ -791,17 +805,18 @@ async def list_report_templates(
     plan. A saved report keeps the sections that it holds, and the render puts
     the four sections of ``TEMPLATES`` in place of the plan for a project with
     no milestone. EM-13b: with the flag off, "All projects" is coming soon,
-    because a new report could not hold its one section.
+    because a new report could not hold its one section. EM-13d: "Look back" too.
     """
     templates = copy.deepcopy(TEMPLATES)
     if plan_view_allowed(getattr(user, "organization_id", None)):
         templates[STATUS_TEMPLATE]["sections"] = [MILESTONES]
     else:
-        every = templates[ALL_PROJECTS_TEMPLATE]
-        templates[ALL_PROJECTS_TEMPLATE] = _coming(
-            every["key"], every["name"], every["question"],
-            tuple(every["scope_kinds"]), "Milestones in your organization",
-        )
+        for key in (ALL_PROJECTS_TEMPLATE, LOOK_BACK_TEMPLATE):
+            card = templates[key]
+            templates[key] = _coming(
+                card["key"], card["name"], card["question"],
+                tuple(card["scope_kinds"]), "Milestones in your organization",
+            )
     return {"templates": list(templates.values())}
 
 
@@ -1037,12 +1052,13 @@ async def render_body(  # noqa: C901 - one branch for each section, which the lo
     # EM-13a. The plan is read first, because a project with no milestone keeps
     # the project status report of before.
     asked, plan = config["sections"], []
-    if ALL_PROJECTS in asked and not plan_view_allowed(vis.organization_id):
-        # EM-13b. The flag went off after the save. The rest of the report
-        # stands, and a report of this section alone draws the classic ones.
-        asked = [s for s in asked if s != ALL_PROJECTS] or list(
+    plan_only = {ALL_PROJECTS, DATE_MOVES}
+    if plan_only & set(asked) and not plan_view_allowed(vis.organization_id):
+        # EM-13b, EM-13d. The flag went off after the save. The rest of the report
+        # stands, and a report of such a section alone draws the classic ones.
+        asked = [s for s in asked if s not in plan_only] or list(
             TEMPLATES[STATUS_TEMPLATE]["sections"])
-    if MILESTONES in asked:
+    if {MILESTONES, DATE_MOVES} & set(asked):
         plan = await load_plan(
             db, vis, project_id, bool(config["include_subtree"]),
         )
@@ -1060,6 +1076,11 @@ async def render_body(  # noqa: C901 - one branch for each section, which the lo
             sections[name] = await all_projects_body(
                 db, vis, project_id=project_id,
                 include_subtree=bool(config["include_subtree"]),
+            )
+        elif name == "date_moves":
+            sections[name] = await date_moves_body(
+                db, vis, plan, project_id=project_id, weeks=int(config["weeks"]),
+                period=(window.period_start, window.period_end), skip_current_week=skip,
             )
         elif name == "milestones":
             sections[name] = await milestones_body(
