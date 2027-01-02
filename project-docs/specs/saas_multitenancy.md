@@ -4434,7 +4434,7 @@ It is in the same test file and the same sweep. The table `IDS` gives each organ
 - a meeting, a Knowledge page and a topic.
 
 The CRM flags are on in the test, but for the mirror and the cutover. Each `STUDIO_*_ORGS` and `WORKFLOW_*_ORGS` flag is
-on too, and so are `KNOWLEDGE_ORGS`, `KNOWLEDGE_GAPS` and `GRAPH_REVIEW_ORGS`. The sweep calls
+on too, and so are `KNOWLEDGE_ENABLED`, `KNOWLEDGE_ORGS`, `KNOWLEDGE_GAPS` and `GRAPH_REVIEW_ORGS`. The sweep calls
 each GET route whose only input is one of these ids. A later parameter of the path, such as a version, takes its
 value from the table `LATER`. In each direction, a route gets three requests: the own id, an id of the other
 organization, and an id that exists nowhere.
@@ -4449,7 +4449,8 @@ organization, and an id that exists nowhere.
    on each route. A request with no answer at all reads ERROR.
 3. A route reads **ISOLATED** only when the own id gives a 200 that differs from the answer for the unknown id. All
    other results are in the report, and they are no proof.
-4. `MUST_PROVE_BY_ID` lists the routes that must stay ISOLATED.
+4. `MUST_PROVE_BY_ID` lists the routes that must stay ISOLATED. For a route of `MUST_SHOW`, the own answer also holds a
+   row that a later query reads.
 5. A sweep that the time limit cuts fails.
 6. The guard refuses another port of the same host, and asyncpg cannot reach another database of the same server.
 7. With RLS off on one table, a route reads LEAK when its read of that table names no organization. With RLS on again it
@@ -4464,7 +4465,9 @@ organization, and an id that exists nowhere.
 **What it does not prove:**
 
 - a route behind a flag that is off, a chat session or a thread,
-- a route that streams or calls the outside,
+- a stream with no end, or a route that calls the outside,
+- the stream of a run that still runs, and the live speakers of a meeting, which are in memory only,
+- a list below a good id that is not in `MUST_SHOW`,
 - `/studio/tool-gaps` and the Knowledge sources, whose flags are off,
 - the audio of a meeting, and the picture of its bot,
 - a Studio app that a member opens through an install,
