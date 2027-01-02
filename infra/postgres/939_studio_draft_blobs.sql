@@ -1,5 +1,5 @@
 -- ============================================================================
--- 937_studio_draft_blobs.sql: the draft history of a Studio app stores each
+-- 939_studio_draft_blobs.sql: the draft history of a Studio app stores each
 -- file text one time (WS-STU STU-CAP-3 slice A, task 7361).
 --
 -- What: one new table, one new column and one CHECK.

@@ -1,7 +1,7 @@
 """The files of a draft revision, with each file text stored one time (WS-STU STU-CAP-3).
 
 Spec: ``project-docs/specs/ai_studio_rows/STU-CAP-3.md`` (task 7361). Migration: the file
-that creates ``studio_draft_blobs`` (937 at build). ``packages_store`` is the one caller.
+that creates ``studio_draft_blobs`` (939 at merge). ``packages_store`` is the one caller.
 ``tests/unit/test_studio_draft_blobs_r8.py`` runs this SQL on a real Postgres.
 
 **A reference row.** ``studio_draft_revisions.files_map`` holds each path with the SHA-256

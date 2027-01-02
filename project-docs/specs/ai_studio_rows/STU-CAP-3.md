@@ -10,7 +10,7 @@ Task: 7361. Parent: `ai_studio.md` §19.10 (STU-CAP-1).
 
 ## What
 
-🔨 **Slice A BUILT, dark behind `STUDIO_DRAFT_BLOBS_ORGS` (2027-01-01, task 7361).** The migration is number 937 at build.
+🔨 **Slice A BUILT, dark behind `STUDIO_DRAFT_BLOBS_ORGS` (2027-01-01, task 7361).** The migration is number 939 at merge.
 
 **Why.** Each save of a draft is a revision with the whole app (G17b). An app holds up to 5 MiB. So 200 small saves of one app took about 395 MiB, and no limit counts that table.
 
@@ -58,7 +58,7 @@ Task: 7361. Parent: `ai_studio.md` §19.10 (STU-CAP-1).
 
 ### Paths
 
-- `infra/postgres/937_studio_draft_blobs.sql`
+- `infra/postgres/939_studio_draft_blobs.sql`
 - `apps/services/gateway/gateway/studio/revision_files.py`
 - `apps/services/gateway/gateway/studio/packages_store.py`
 - `apps/services/gateway/gateway/routes/studio/packages.py`
