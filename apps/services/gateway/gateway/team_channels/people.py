@@ -306,6 +306,12 @@ async def keep(db: Any, channel_id: Any, asked_at: Any, people: People | None) -
     return bool(fresh) and people is not None
 
 
+async def take_turn(db: Any) -> None:
+    """Take the turn of the org, for a caller that locks a link code before it
+    knows whose links go. :func:`before_unlink` takes it again, and that is free."""
+    await db.execute(text(_TURN_SQL))
+
+
 async def before_remove(db: Any) -> None:
     """End each old guest mark, before the people of a group are deleted. Else a
     mark that a verified link ended comes back with the proof gone. The caller
@@ -316,12 +322,12 @@ async def before_remove(db: Any) -> None:
 
 async def before_unlink(db: Any, email: str) -> None:
     """End each match and each guest mark that the verified links of this member
-    outvote, before the links go (tasks 7246 and 7415). Else the person who
-    leaves counts as the member of an old wrong match, and a tag run opens with
-    the access of that member. The group then pauses until an admin looks again.
+    outvote, before a link goes (tasks 7246, 7415 and 7530). Else that person
+    counts as the member of an old wrong match, and a tag run opens with the
+    access of that member. The group then pauses until an admin looks again.
 
-    The caller writes no ``app_user`` row of the member before this call, because
-    a match takes the turn first and the row of the member after it."""
+    The caller writes no ``app_user`` row of the member, and locks no link of the
+    org, before this call. A match and a removal take the turn first."""
     await before_remove(db)
     rows = (await db.execute(text(_OUTVOTED_SQL), {
         "email": (email or "").strip().lower()})).all()

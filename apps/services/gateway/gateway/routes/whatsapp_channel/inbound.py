@@ -472,6 +472,12 @@ async def _activate(db: Any, row: Any, wa_id: str) -> str:
         # The function returns an active row only for this same phone.
         return "again"
 
+    # An older link of the phone can go below, with the WhatsApp id that it kept
+    # (task 7530). This comes before the lock of the code, as in a removal.
+    from gateway.team_channels import people
+
+    await people.before_unlink(db, str(row["member_email"]))
+
     held = (await db.execute(
         text(_LOCK_PENDING_SQL), {"id": row["id"]},
     )).mappings().all()
