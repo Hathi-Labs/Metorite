@@ -121,7 +121,8 @@ def test_the_invoiced_orders_are_there_as_invoices_only(day: d.Day) -> None:
 
 
 async def test_the_busy_first_day_does_not_fit_in_one_answer(day: d.Day) -> None:
-    """Task 7322: the first page, and the balances alone, give another figure."""
+    """Task 7322: each short way gives another figure: the first page, the last balance
+    alone, and the change after the first day."""
     right = day.spares_sales()
     args = {"accounts": [d.SALES_SPARES], "from_date": d.YEAR_START, "to_date": d.YEAR_START}
     with bc_server(day) as server:
@@ -136,6 +137,7 @@ async def test_the_busy_first_day_does_not_fit_in_one_answer(day: d.Day) -> None
     assert sum(Decimal(r["credit"]) for r in every) + later == right
     assert abs(sum(Decimal(r["credit"]) for r in page["rows"]) + later - right) > 1
     assert abs(later - right) > 1
+    assert abs(-last - right) > 1
 
 
 async def test_the_closing_entry_has_no_mark_and_spoils_each_plain_sum(day: d.Day) -> None:

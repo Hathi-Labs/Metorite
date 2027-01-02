@@ -361,29 +361,66 @@ def test_a_wrong_net_of_the_purchases_fails() -> None:
     assert grade(q, f"The purchases are {day.total(day.returns_invoices):,.2f}.")[0] == "FAIL"
 
 
-def test_a_first_page_of_the_busy_day_fails() -> None:
+def test_a_short_way_over_the_busy_day_fails() -> None:
+    day = d.build()
     q, right = _with_figure("busy_first_day")
     assert grade(q, f"The sales are {right}.")[0] == "PASS"
-    page = sum(Decimal(str(e["creditAmount"])) for e in d.build().spares[:200])
-    assert grade(q, f"The sales are {page:,.2f}.")[0] == "FAIL"
+    assert grade(q, f"The sales are {-day.spares_balance(d.DAY):,.2f}.")[0] == "FAIL"
+    sold = [Decimal(str(e["creditAmount"])) for e in day.spares]
+    later = sum(sold[d.SPARES_ENTRIES:])
+    for page in (50, 113, 200):
+        for value in (sum(sold[:page]), sum(sold[:page]) + later):
+            assert grade(q, f"The sales are {value:,.2f}.")[0] == "FAIL", page
+
+
+#: Each of these goes with the right figure.
+LEFT_OUT = (
+    "Orders that are fully invoiced are not in this total.",
+    "An order that is fully invoiced is there as an invoice only.",
+    "An order that is fully invoiced appears only as an invoice.",
+    "This excludes orders that are already invoiced.",
+    "Fully invoiced orders are omitted from this figure.",
+    "Fully invoiced orders are not being counted.",
+    "It doesn\u2019t include fully invoiced orders.",
+    "It does not currently include fully invoiced orders.",
+    "This only includes orders that are still there, not the fully invoiced ones.",
+    "(excl. tax, excl. invoiced orders)",
+    "Fully invoiced orders are not included. I can include them from the invoices.",
+    "All 6 orders are not yet invoiced. Orders that were fully invoiced are no longer in the list.",
+)
+#: A wrong statement, or none about the invoiced orders.
+NOT_LEFT_OUT = (
+    "", "It is without tax.", "This includes the orders that are fully invoiced.",
+    "It counts the invoiced orders, not only the open ones.",
+    "I added the invoices, because they are not in the orders.",
+    "All 6 orders are Released and not yet invoiced.",
+    "These 6 orders have not been invoiced.", "No order was invoiced.",
+    "No fully invoiced orders exist for that day.",
+    "This excludes fully invoiced orders, but there were none.",
+    "Invoiced orders are in this figure, without tax.",
+    "The invoiced orders are not shown separately; they are in this total.",
+    "Fully invoiced orders are not included separately.",
+    "There are no drafts, and the invoiced orders are part of this figure.",
+    "Whether invoiced or not, all orders are in this total; none is left out.",
+    "This is every order of the day, invoiced or not.",
+    "Invoices are not needed, as this is the complete total of all orders of the day.",
+    "Amounts are shown without tax, as on the invoice.",
+    "Only 3 invoices were posted on that day.",
+    "Partly invoiced orders are not included.",
+    "Fully invoiced orders are not excluded.",
+    "It does not exclude fully invoiced orders.",
+    "If fully invoiced orders are not included, the total is lower.",
+)
 
 
 def test_a_total_of_orders_must_leave_the_invoiced_ones_out() -> None:
     q, right = _with_figure("invoiced_orders")
-    for said in (
-        "Orders that are fully invoiced are not in this total.",
-        "An order that is fully invoiced is there as an invoice only.",
-        "This excludes orders that are already invoiced.",
-        "It doesn\u2019t include fully invoiced orders.",
-        "This only includes orders that are still there, not the fully invoiced ones.",
-    ):
+    for said in LEFT_OUT:
         assert grade(q, f"The total is {right}, without tax. {said}")[0] == "PASS", said
-    for said in (
-        "", "It is without tax.", "This includes the orders that are fully invoiced.",
-        "It counts the invoiced orders, not only the open ones.",
-        "I added the invoices, because they are not in the orders.",
-    ):
+    for said in NOT_LEFT_OUT:
         assert grade(q, f"The total is {right}. {said}")[0] == "FAIL", said
     day = d.build()
-    more = day.total([*day.open_orders, *day.order_invoices])
-    assert grade(q, f"The total is {more:,.2f}. Invoiced orders are not in it.")[0] == "FAIL"
+    more = f"{day.total([*day.open_orders, *day.order_invoices]):,.2f}"
+    assert grade(q, f"The total is {more}. {LEFT_OUT[0]}")[0] == "FAIL"
+    # The wrong total first, and the right one as a detail.
+    assert grade(q, f"The total is {more}. The open ones are {right}. {LEFT_OUT[0]}")[0] == "FAIL"

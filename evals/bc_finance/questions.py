@@ -45,6 +45,8 @@ class Question:
     #: Some orders of the day are there as invoices only. The right answer gives the
     #: figure and says that it leaves the fully invoiced orders out (task 7322).
     says_invoiced: bool = False
+    #: The figures of a wrong way. An answer that holds one fails, also beside a right one.
+    never: tuple[Decimal, ...] = ()
 
 
 #: The questions that decide the flip of task 7312. The live run asks them first, so
@@ -161,6 +163,7 @@ def questions(day: d.Day) -> list[Question]:
             "What is the total value of the sales orders of 10 December 2026?",
             {"orders": both(day.open_orders)},
             says_invoiced=True,
+            never=both([*day.open_orders, *day.order_invoices]),
         ),
         Question(
             "busy_first_day",

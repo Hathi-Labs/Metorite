@@ -93,7 +93,10 @@ account and a year-end balance is invented. No recorded answer proves it yet.
   canceled pair, which adds up to zero.
 - `invoiced_orders` asks for the orders of a day. Three of the nine orders are fully
   invoiced, and the books hold those as invoices only. The answer must give the total of the
-  other six. A sentence must also say that the invoiced orders are not in it. The judge
-  reads that sentence by a few words, so read a failed answer by hand.
-- `busy_first_day` asks for a sales account. The first day of its year has 260 entries, and
-  one answer holds 200. An answer that adds up the first page fails.
+  other six. It must also say that the invoiced orders are not in it. The judge knows a few
+  forms of that statement, so read a failed answer by hand. Read a pass too: a rule of
+  words can miss a wrong statement.
+- `busy_first_day` asks for a sales account. The first day of its year has 260 entries,
+  which is more than one answer holds. Nobody closed the old year of this account. So the
+  sum of the first page is wrong, and the last balance alone is wrong too. The balance of
+  28 December minus the balance of 31 March gives the right figure in these books.

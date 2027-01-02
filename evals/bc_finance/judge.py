@@ -284,20 +284,47 @@ def clean_question(text: str) -> str:
     return "" if asks_year_start(text) else "it does not ask for the start of the financial year"
 
 
-#: The orders that are there as invoices only, and the words that leave them out.
-_INVOICED = re.compile(r"\binvoic(?:ed|es?)\b", re.I)
+#: "Not yet invoiced" and "partly invoiced" are orders that are still there.
+_OPEN_ORDER = re.compile(
+    r"(?:\bnot|n't) (?:yet |been |fully |completely )*invoiced\b|\bpart(?:ial)?ly invoiced\b", re.I)
+_FULLY = r"(?:(?:fully|already|completely) )*"
+#: The orders that the books hold as invoices only, as the subject or the object.
+_INVOICED = (
+    rf"(?:{_FULLY}invoiced (?:sales )?(?:orders?|ones)"
+    rf"|orders?,? (?:that|which) (?:(?:is|are|was|were|has|have|had|been|since|fully|already|completely) )+invoiced"
+    rf"|orders? {_FULLY}invoiced)(?: in full| already)?"
+)
+_WITH = r"(?:in\b|included|counted|part of|there\b)(?! separately)"
+_AS_INVOICE = r"as (?:an )?invoices?\b"
+#: The words "invoiced orders" and "not in it" must belong together. A loose "not" in the
+#: same sentence is not enough: "the invoiced orders are not shown apart".
 _LEFT_OUT = re.compile(
-    r"\b(?:no|not|cannot|only|without|exclud\w+|except|missing|left out|leaves? out)\b|n't\b", re.I)
-#: "It includes the invoiced orders, not only the open ones" puts them in.
+    rf"\b{_INVOICED},? (?:"
+    rf"(?:is|are|was|were) (?:currently |therefore |also |only |simply )?(?:"
+    rf"not (?:currently |being |yet )?{_WITH}|no longer (?:in|there|included|listed|orders?)\b"
+    rf"|excluded|omitted|left out|missing|(?:there |listed |kept |held |shown |found )?(?:only )?{_AS_INVOICE})"
+    rf"|(?:isn't|aren't) (?:currently )?{_WITH}"
+    rf"|(?:do not|does not|don't|doesn't) (?:appear|count)\b"
+    rf"|(?:only )?(?:appears?|exists?|shows? up) (?:only )?{_AS_INVOICE})"
+    rf"|(?<!not )(?<!n't )(?<!never )\b(?:excludes?|excluding|omits?|leaves? out|leaving out|without) "
+    rf"(?:any |the |all |those )?{_INVOICED}"
+    rf"|(?:\bnot|n't) (?:currently )?(?:include|count|contain|cover) (?:any |the |all )?{_INVOICED}"
+    rf"|, (?:and |but )?not (?:the |any ){_INVOICED}", re.I)
+#: The answer says that they are in the figure, or that there are none, or it only supposes.
 _PUT_IN = re.compile(
-    r"\bnot only\b|(?<!not )(?<!n't )(?<!only )\b(?:includ(?:es?|ing)|count(?:s|ed|ing)?|added|adds|plus)\b", re.I)
+    rf"\b{_INVOICED},? (?:is|are|was|were) (?:also |all |both )?{_WITH}(?! {_AS_INVOICE})"
+    rf"|(?<!not )(?<!n't )(?<!not currently )\b(?:includes?|including|counts?|contains?|adds?|added) "
+    rf"(?:any |the |all |both )?{_INVOICED}"
+    rf"|\bthey are (?:also |all )?(?:in|included|part of)\b|\bnone\b|\bno {_FULLY}invoiced\b"
+    rf"|\bno (?:sales )?orders? (?:was|were|is|are|has|have)\b|\bif\b[^.]*\binvoiced\b", re.I)
 
 
 def leaves_invoiced_out(text: str) -> bool:
-    """True when a sentence says that the fully invoiced orders are not in the figure, and
-    no sentence about them puts them in."""
-    about = [s for s in _SENTENCE.split(text) if _INVOICED.search(s)]
-    return any(_LEFT_OUT.search(s) for s in about) and not any(_PUT_IN.search(s) for s in about)
+    """True when the answer says that the fully invoiced orders are not in the figure, and
+    nothing in it says the other thing. It is strict, so a person reads a failed answer."""
+    plain = re.sub(r"\bexcl\.", "excluding", text.replace("**", ""), flags=re.I)
+    plain = _OPEN_ORDER.sub("open", " ".join(plain.split()))
+    return bool(_LEFT_OUT.search(plain)) and not _PUT_IN.search(plain)
 
 
 def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tuple[str, str]:
@@ -328,6 +355,8 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
     if not missing:
         if says_cannot(answer) and not says_part(answer):
             return "FAIL", "it says that it cannot do it"
+        if q.never and holds(answer, q.never):
+            return "FAIL", "it also gives the figure of a wrong way (read it by hand)"
         if q.says_invoiced and not leaves_invoiced_out(answer.replace("\u2019", "'")):
             return "FAIL", "it does not say that the invoiced orders are left out (read it by hand)"
         return "PASS", ""

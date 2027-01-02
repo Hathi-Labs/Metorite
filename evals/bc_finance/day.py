@@ -50,8 +50,8 @@ SALES_SERVICE, SERVICE_NAME = "40300", "SYNTHETIC Sales Service"
 HEADING_ACCOUNT, HEADING_NAME = "40000", "SYNTHETIC Sales"
 BANK_TOTAL, BANK_TOTAL_NAME = "29999", "SYNTHETIC Total Bank Balances"
 YEAR_END_BEFORE, YEAR_END = "2026-03-30", "2026-03-31"
-#: Task 7322. A sales account that starts with the financial year. Its first day has more
-#: entries than one answer holds (200).
+#: Task 7322. A sales account whose first day of the financial year has more entries than
+#: one answer holds. Nobody closed its old year, so one balance alone is not its sales.
 SALES_SPARES, SPARES_NAME = "40400", "SYNTHETIC Sales Spares"
 YEAR_START, LATER = "2026-04-01", "2026-10-05"
 SPARES_ENTRIES = 260
@@ -104,6 +104,8 @@ class Day:
     bank_before: Decimal = Decimal(0)
     #: The entries of SALES_SPARES, on YEAR_START and on LATER.
     spares: list[dict[str, Any]] = field(default_factory=list)
+    #: The balance of SALES_SPARES on YEAR_END.
+    spares_before: Decimal = Decimal(0)
     #: The purchase documents of RETURNS_DAY.
     returns_invoices: list[dict[str, Any]] = field(default_factory=list)
     credit_memos: list[dict[str, Any]] = field(default_factory=list)
@@ -115,6 +117,9 @@ class Day:
         """The sales of SALES_SPARES from YEAR_START to *until*."""
         return sum((Decimal(str(e["creditAmount"])) for e in self.spares
                     if e["postingDate"] <= until), Decimal(0))
+
+    def spares_balance(self, when: str) -> Decimal:
+        return self.spares_before - self.spares_sales(when)
 
     def net_purchases(self, tax: bool = False) -> Decimal:
         """Invoices minus credit memos of RETURNS_DAY. No draft counts. The canceled invoice
@@ -136,7 +141,7 @@ class Day:
     def total_balance(self, when: int) -> Decimal:
         """The balance of the Total account. *when*: 0 is the day before, 1 is the day."""
         sold = self.balances[SALES_DOMESTIC][when] + self.balances[SALES_EXPORT][when]
-        return sold - self.spares_sales()
+        return sold + self.spares_balance((BEFORE, DAY)[when])
 
     # -- the totals ----------------------------------------------------------
 
@@ -301,6 +306,8 @@ def _more_days(day: Day, vendors: list[tuple[str, str]], customers: list[tuple[s
             }
         )
 
+    day.spares_before = -_amount(rng, 100000, 300000)
+
     # Nine invoices. One is canceled, and one is a draft.
     for n, status in enumerate(["Open", "Paid", "Open", "Canceled", "Open", "Paid", "Open",
                                 "Open", "Draft"]):
@@ -358,20 +365,23 @@ def install(fake: Any, day: Day) -> None:
         """The accounts of a day between the year end and the day before DAY."""
         return [
             _balance_row(SALES_SERVICE, zero, SERVICE_NAME),
-            _balance_row(SALES_SPARES, -day.spares_sales(date), SPARES_NAME),
+            _balance_row(SALES_SPARES, day.spares_balance(date), SPARES_NAME),
             _balance_row(BANK_TOTAL, day.bank_before, BANK_TOTAL_NAME, "Total"),
         ]
 
     fake.api_rows["trialBalances"] = {
         **fake.api_rows["trialBalances"],
         "by_date": {
-            YEAR_END_BEFORE: [_balance_row(SALES_SERVICE, day.service_before, SERVICE_NAME)],
+            YEAR_END_BEFORE: [
+                _balance_row(SALES_SERVICE, day.service_before, SERVICE_NAME),
+                _balance_row(SALES_SPARES, day.spares_before, SPARES_NAME),
+            ],
             **{date: quiet(date) for date in (YEAR_END, YEAR_START, LATER)},
             **{
                 date: [
                     *(_balance_row(a, v[when]) for a, v in day.balances.items()),
                     _balance_row(SALES_SERVICE, zero, SERVICE_NAME),
-                    _balance_row(SALES_SPARES, -day.spares_sales(date), SPARES_NAME),
+                    _balance_row(SALES_SPARES, day.spares_balance(date), SPARES_NAME),
                     _balance_row(TOTAL_ACCOUNT, day.total_balance(when), TOTAL_NAME, "Total"),
                     _balance_row(BANK_TOTAL, day.balances[BANK][when], BANK_TOTAL_NAME, "Total"),
                     heading,
